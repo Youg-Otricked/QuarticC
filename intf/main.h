@@ -9,6 +9,7 @@ extern "C" const char _binary_runtime_ll_start[];
 extern "C" const size_t _binary_runtime_ll_size;
 namespace run {
 enum class WarningLevel { Disabled, None, Warning, Error };
+enum class StdlibType { Default, Disabled, Static, Debug };
 struct RunConfig {
     bool use_context = true;
     bool looser_types = false;
@@ -140,6 +141,7 @@ struct RunConfig {
     bool dynamic = false;
     std::vector<std::string> include_dirs;
     bool debug_symbols = false;
+    StdlibType stdlib_type;
 };
 Mer run(std::string file, std::string text, RunConfig config);
 } // namespace Run

@@ -196,7 +196,7 @@ if(NOT EMSCRIPTEN)
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${STD_OUT_DIR}/std"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${STD_OUT_DIR}/std"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${STD_SRC_DIR}" "${STD_OUT_DIR}/std"
-        COMMAND $<TARGET_FILE:qc> -dynamic "${STDLIB_SRC}" -o "${STDLIB_OUT}"
+        COMMAND $<TARGET_FILE:qc> -O3 -dynamic "${STDLIB_SRC}" -o "${STDLIB_OUT}"
         DEPENDS ${STD_SOURCES}
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         COMMENT "Staging std/ into std_outs/ and compiling stdlib.qc..."
@@ -204,5 +204,34 @@ if(NOT EMSCRIPTEN)
     )
     add_custom_target(build_stdlib ALL
         DEPENDS "${STDLIB_OUT}"
+    )
+    set(STDLIB_OBJ  "${STD_OUT_DIR}/std/libstdqc.o")
+    set(STDLIB_STATIC_OUT  "${STD_OUT_DIR}/std/libstdqc${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    file(GLOB_RECURSE STD_SOURCES CONFIGURE_DEPENDS "${STD_SRC_DIR}/*")
+    add_custom_command(
+        OUTPUT "${STDLIB_STATIC_OUT}"
+        COMMAND $<TARGET_FILE:qc> -oo "${STDLIB_SRC}" -o "${STDLIB_OBJ}"
+        COMMAND ar rcs "${STDLIB_STATIC_OUT}" "${STDLIB_OBJ}"
+        DEPENDS ${STDLIB_OUT} ${STD_SOURCES}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        COMMENT "Staging std/ into std_outs/ and compiling stdlib.qc to static library ..."
+        VERBATIM
+    )
+    add_custom_target(build_stdlib_static ALL
+        DEPENDS "${STDLIB_STATIC_OUT}"
+    )
+    set(STDLIB_DEBUG_OUT  "${STD_OUT_DIR}/std/debug/libstdqc${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    file(GLOB_RECURSE STD_SOURCES CONFIGURE_DEPENDS "${STD_SRC_DIR}/*")
+    add_custom_command(
+        OUTPUT "${STDLIB_DEBUG_OUT}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${STD_OUT_DIR}/std/debug"
+        COMMAND $<TARGET_FILE:qc> -O0 -g -dynamic "${STDLIB_SRC}" -o "${STDLIB_DEBUG_OUT}"
+        DEPENDS ${STDLIB_OUT} ${STD_SOURCES}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        COMMENT "Staging std/ into std_outs/ and compiling stdlib.qc at -O0 -g..."
+        VERBATIM
+    )
+    add_custom_target(build_stdlib_debug ALL
+        DEPENDS "${STDLIB_DEBUG_OUT}"
     )
 endif()

@@ -370,9 +370,13 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
     dir_aliases = config.dir_aliases;
     const char* home = std::getenv("QC_STDLIB");
     const char* stdlib_dynamic_library = std::getenv("QC_STDLIB_LIBRARY");
+    const char* stdlib_static_library = std::getenv("QC_STATIC_STDLIB_LIBRARY");
+    const char* stdlib_debug_library = std::getenv("QC_DEBUG_STDLIB_LIBRARY");
     if (!home || !stdlib_dynamic_library) {
         if (!config.quiet_mode) std::cout << "QC_STDLIB/QC_STDLIB_LIBRARY environment variable not set: cannot use standard library.\n";
     } else {
+        if (config.stdlib_type == StdlibType::Static && !stdlib_static_library) std::cout << "cannot use static standard library: QC_STATIC_STDLIB_LIBRARY not set.\n";
+        if (config.stdlib_type == StdlibType::Debug && !stdlib_debug_library) std::cout << "cannot use debug standard library: QC_DEBUG_STDLIB_LIBRARY not set.\n";
         dir_aliases["std"] = std::string(home);
     }
     if (text.find("// @no-context") != std::string::npos) { config.use_context = false; }
@@ -922,7 +926,14 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
             }
             for (const std::string& arg : config.link_with) { link_cmd += " " + arg; }
             link_cmd += " -lm";
-            if (uses_std) link_cmd += " " + std::string(stdlib_dynamic_library);
+            // change to handle static/debug/none
+            if (uses_std && config.stdlib_type != StdlibType::Disabled) {
+                std::string stdlib_type;
+                if (config.stdlib_type == StdlibType::Debug && stdlib_debug_library) stdlib_type = std::string(stdlib_debug_library);
+                else if (config.stdlib_type == StdlibType::Static && stdlib_static_library) stdlib_type = std::string(stdlib_static_library);
+                else stdlib_type = std::string(stdlib_dynamic_library);
+                link_cmd += " " + stdlib_type;
+            }
             if (config.debug) link_cmd += " -g";
             if (!config.quiet_mode) std::cout << "Linking with command " + link_cmd << '\n';
             int link_result = system(link_cmd.c_str());

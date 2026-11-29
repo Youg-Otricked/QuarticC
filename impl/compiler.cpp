@@ -5019,13 +5019,19 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 llvm::Value* value = emitExpr(call.arg_nodes.front());
                 if (!value) return nullptr;
                 value = normalizeValue(value, call.arg_nodes.front());
-                if (!value->getType()->isIntegerTy()) return nullptr;
+                if (!value->getType()->isIntegerTy(32)) {
+                    cg_error(get_pos(&call), "`float_bits argument one must be a 32 bit integer (`int` or `i32u_t`)", "QC-FLTB");
+                    return nullptr;
+                }
                 return builder->CreateBitCast(value, llvm::Type::getFloatTy(context));
             } else if (funcName == "`double_bits" && !call.arg_nodes.empty()) {
                 llvm::Value* value = emitExpr(call.arg_nodes.front());
                 if (!value) return nullptr;
                 value = normalizeValue(value, call.arg_nodes.front());
-                if (!value->getType()->isIntegerTy()) return nullptr;
+                if (!value->getType()->isIntegerTy(64)) {
+                    cg_error(get_pos(&call), "`double_bits argument one must be a 64 bit integer (`ai64u_t` and `ai64_t`, and `addr_t`/`long int` on 64 bit platforms)", "QC-DOUB");
+                    return nullptr;
+                }
                 return builder->CreateBitCast(value, llvm::Type::getDoubleTy(context));
             } else if (funcName == "`typeof" && !call.arg_nodes.empty()) {
                 AnyNode& argNode = call.arg_nodes.back();

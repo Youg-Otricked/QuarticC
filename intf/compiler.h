@@ -2122,6 +2122,9 @@ class LLVMCompiler {
                                                                datalayout.getABITypeAlign(arrayType).value() * 8, elementDIType, subscripts);
             }
             return debug_types[type];
+        } else if (type == "...") {
+            debug_types[type] = diBuilder->createUnspecifiedType("...");
+            return debug_types[type];
         } else if (userTypes.count(baseTypeName(type))) {
             UserTypeInfo ifo = userTypes[baseTypeName(type)];
             auto file = getDebugFile(ifo.pos.file_id);
@@ -2714,12 +2717,13 @@ class LLVMCompiler {
         if (!rawArg) return nullptr;
         return emitPrimitiveConversion(rawArg, target, pos);
     }
-    llvm::Value* adaptArgumentForParam(llvm::Value* v, AnyNode& argNode, llvm::Type* paramTy, size_t argIndex) {
+    llvm::Value* adaptArgumentForParam(llvm::Value* v, AnyNode& argNode, llvm::Type* paramTy, size_t argIndex, bool paramIsRef = false) {
         if (!v) return nullptr;
-
         llvm::Type* srcTy = v->getType();
-        if (srcTy->isPointerTy()) {
-            if (getExpressionType(argNode, false).ends_with("&")) { v = builder->CreateLoad(paramTy, v, "strip_ref"); }
+        if (!paramIsRef && srcTy->isPointerTy()) {
+            if (getExpressionType(argNode, false).ends_with("&")) {
+                v = builder->CreateLoad(paramTy, v, "strip_ref");
+            }
         }
         for (auto& [unionName, unionTy] : unionTypes) {
             if (srcTy == unionTy && !isUnionType(paramTy)) {
@@ -2816,13 +2820,14 @@ class LLVMCompiler {
                 if (defVal->getType()->isIntegerTy() && defVal->getType()->getIntegerBitWidth() < 32) {
                     defVal = builder->CreateSExt(defVal, builder->getInt32Ty());
                 } else if (defVal->getType()->isFloatTy()) {
-                    defVal = builder->CreateFPExt(defVal, builder->getFloatTy());
+                    defVal = builder->CreateFPExt(defVal, builder->getDoubleTy());
                 }
                 if (defVal->getType()->isArrayTy()) { defVal = decayArrayToPointer(defVal); }
                 args.push_back(defVal);
                 continue;
             }
-            if (i < paramTypeStrings.size() && paramTypeStrings[i].ends_with("&")) {
+            bool paramIsRef = i < paramTypeStrings.size() && paramTypeStrings[i].ends_with("&");
+            if (paramIsRef) {
                 v = emitLValue(argNode);
                 if (!v) {
                     cg_error(get_pos(argNode), "L-value required for reference parameter", "QC-S307");
@@ -2837,7 +2842,7 @@ class LLVMCompiler {
             }
             if (i < fnTy->getNumParams()) {
                 llvm::Type* paramTy = fnTy->getParamType(i);
-                v = adaptArgumentForParam(v, argNode, paramTy, i);
+                v = adaptArgumentForParam(v, argNode, paramTy, i, paramIsRef);
                 if (!v) return {};
             }
             if (v->getType()->isArrayTy()) { v = decayArrayToPointer(v); }

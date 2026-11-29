@@ -20,7 +20,7 @@
 #if defined(_WIN32) || defined(_WIN64)
 #include <print>
 #endif
-const std::string ver = "x1.5.3p5";
+const std::string ver = "x1.5.3p6";
 #include <random>
 bool slow = false;
 void slow_print(const std::string& text, const std::string& color = "\033[0m", int min_delay_ms = 100, int max_delay_ms = 450) {
@@ -319,6 +319,12 @@ Examples:
             config.fci = false;
         } else if (arg == "-po" || arg == "--preprocess-only") {
             config.prepro_only = true;
+        } else if (arg == "--static-std") {
+            config.stdlib_type = run::StdlibType::Static;
+        } else if (arg == "--debug-std") {
+            config.stdlib_type = run::StdlibType::Debug;
+        } else if (arg == "--no-std") {
+            config.stdlib_type = run::StdlibType::Disabled;
         } else {
             if (arg.ends_with(".o")) {
                 config.link_o_files.push_back(arg);
