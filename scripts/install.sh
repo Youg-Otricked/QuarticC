@@ -608,6 +608,8 @@ case ":\${PATH}:" in *":$QC_HOME/bin:"*) ;; *) export PATH="$QC_HOME/bin:\$PATH"
 export QC_INSTALL="$QC_HOME/bin/qc"
 export QC_STDLIB="$QC_HOME/lib/std"
 export QC_STDLIB_LIBRARY="$QC_HOME/lib/std/libstdqc.$lib_ext"
+export QC_DEBUG_STDLIB_LIBRARY="$QC_HOME/lib/std/debug/libstdqc.$lib_ext"
+export QC_STATIC_STDLIB_LIBRARY="$QC_HOME/lib/std/libstdqc.a"
 EOF
         cat >"$QC_HOME/env.fish" <<EOF
 # QuarticC env
@@ -615,6 +617,8 @@ fish_add_path -g "$QC_HOME/bin"
 set -gx QC_INSTALL "$QC_HOME/bin/qc"
 set -gx QC_STDLIB "$QC_HOME/lib/std"
 set -gx QC_STDLIB_LIBRARY "$QC_HOME/lib/std/libstdqc.$lib_ext"
+set -gx QC_DEBUG_STDLIB_LIBRARY "$QC_HOME/lib/std/debug/libstdqc.$lib_ext"
+set -gx QC_STATIC_STDLIB_LIBRARY "$QC_HOME/lib/std/libstdqc.a"
 EOF
         src=". \"$QC_HOME/env\""
         cur=$(basename "${SHELL:-sh}")

@@ -55,3 +55,4 @@ runtime_embed.cpp
 .ccls-cache/
 *.so
 *.dylib
+/llvm-inc/
