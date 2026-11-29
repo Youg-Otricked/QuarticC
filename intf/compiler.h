@@ -129,9 +129,9 @@ class LLVMCompiler {
         }
     }
     run::RunConfig config;
-    const std::unordered_set<std::string> core = {"unreachable-code",   "missing-return",    "null-deref",     "asm-clobber-stack-pointer",
-                                                  "fn-conflict",        "fn-redecl",         "default-member", "truncation",
-                                                  "implicit-int-float", "constant-condition"};
+    const std::unordered_set<std::string> core = {"unreachable-code",   "missing-return",     "null-deref",          "asm-clobber-stack-pointer",
+                                                  "fn-conflict",        "fn-redecl",          "default-member",      "truncation",
+                                                  "implicit-int-float", "constant-condition", "signed-unsigned-cast"};
     const std::unordered_set<std::string> extra = {"large-by-value",  "float-equal",       "auto",       "shadow",
                                                    "implicit-extend", "array-param-decay", "empty-body", "empty-catch"};
     const std::unordered_set<std::string> pedantic = {"struct-like-class", "type-casing", "var-casing"};
@@ -1115,12 +1115,8 @@ class LLVMCompiler {
             }
             std::string leftType = getExpressionType((*binOp)->left_node);
             std::string rightType = getExpressionType((*binOp)->right_node);
-            auto isPtrLike = [](const std::string& t) {
-                return t.ends_with("*") || t.ends_with("]") || t == "@nullptr";
-            };
-            if ((*binOp)->op_tok.type == TokenType::MINUS && isPtrLike(leftType) && isPtrLike(rightType)) {
-                return "addr_t";
-            }
+            auto isPtrLike = [](const std::string& t) { return t.ends_with("*") || t.ends_with("]") || t == "@nullptr"; };
+            if ((*binOp)->op_tok.type == TokenType::MINUS && isPtrLike(leftType) && isPtrLike(rightType)) { return "addr_t"; }
             if (leftType == "char" && rightType == "char") return "int";
             if (leftType == rightType) return leftType;
             if (leftType == "double" || rightType == "double") return "double";
@@ -1939,6 +1935,8 @@ class LLVMCompiler {
                 }
             }
         }
+        bool lhsUnsigned = is_unsigned_type(lhsTypeString);
+        bool rhsUnsigned = is_unsigned_type(rhsTypeString);
         llvm::Type* srcTy = rhs->getType();
         if (srcTy != destTy) {
             if (srcTy->isPointerTy() && !destTy->isPointerTy()) {
@@ -1998,11 +1996,14 @@ class LLVMCompiler {
                     rhs = builder->CreateTrunc(rhs, destTy, "trunc");
                 } else if (srcBits < destBits) {
                     warn("implicit-extend", pos, "implicit extension in assignment", "QC-W012");
-                    rhs = builder->CreateSExt(rhs, destTy, "sext");
+                    rhs = rhsUnsigned ? builder->CreateZExt(rhs, destTy, "zext") : builder->CreateSExt(rhs, destTy, "sext");
                 }
+            } else if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
+                warn("implicit-int-float", pos, "implicit cast between integer and decimal type in assignment", "QC-W013");
+                rhs = lhsUnsigned ? builder->CreateFPToUI(rhs, destTy, "f2i") : builder->CreateFPToSI(rhs, destTy, "f2i");
             } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
                 warn("implicit-int-float", pos, "implicit cast between integer and decimal type in assignment", "QC-W013");
-                rhs = builder->CreateSIToFP(rhs, destTy, "i2f");
+                rhs = rhsUnsigned ? builder->CreateUIToFP(rhs, destTy, "i2f") : builder->CreateSIToFP(rhs, destTy, "i2f");
             } else {
                 cg_error(pos, "type mismatch in assignment in compiled mode", "QC-T033");
                 return nullptr;
@@ -2033,6 +2034,39 @@ class LLVMCompiler {
             builder->CreateStore(vtableIt->second, vptrField);
         }
         return no_out ? builder->CreateLoad(llvmTypeFor(mangledName), out) : out;
+    }
+    size_t getIndirectionLevel(std::string_view type) {
+        size_t level = 0;
+        auto stripWord = [&](std::string_view word) -> bool {
+            while (!type.empty() && std::isspace(static_cast<unsigned char>(type.back()))) { type.remove_suffix(1); }
+            if (type.ends_with(word)) {
+                size_t pos = type.size() - word.size();
+                if (pos == 0 || !std::isalnum(static_cast<unsigned char>(type[pos - 1])) && type[pos - 1] != '_') {
+                    type.remove_suffix(word.size());
+                    return true;
+                }
+            }
+            return false;
+        };
+        while (!type.empty() && std::isspace(static_cast<unsigned char>(type.back()))) { type.remove_suffix(1); }
+        if (!type.empty() && type.back() == ']') {
+            size_t openBracket = type.rfind('[');
+            if (openBracket != std::string_view::npos) {
+                type = type.substr(0, openBracket);
+                level++;
+            }
+        }
+        while (true) {
+            while (stripWord("const") || stripWord("volatile")) {}
+            while (!type.empty() && std::isspace(static_cast<unsigned char>(type.back()))) { type.remove_suffix(1); }
+            if (!type.empty() && type.back() == '*') {
+                level++;
+                type.remove_suffix(1);
+            } else {
+                break;
+            }
+        }
+        return level;
     }
     std::unordered_map<std::string, llvm::DIType*> debug_types;
     llvm::DIType* getDebugType(std::string type) {
@@ -2546,7 +2580,7 @@ class LLVMCompiler {
                 if (!base) return nullptr;
                 llvm::Value* idx = emitExpr((*arrAcc)->indices[0]);
                 if (!idx) return nullptr;
-                llvm::Type *ty = llvmTypeFor(ptrTy);
+                llvm::Type* ty = llvmTypeFor(ptrTy);
                 if (!ty) return nullptr;
                 return builder->CreateGEP(ty, base, idx, "lval_ptr_arr_addr");
             }
@@ -2610,7 +2644,6 @@ class LLVMCompiler {
         llvm::Type* ty = arg->getType();
         std::string fnName;
         llvm::Type* retTy = nullptr;
-
         if (target == "int") {
             retTy = builder->getInt32Ty();
             if (ty->isFloatTy() || ty->isDoubleTy())
@@ -2717,13 +2750,12 @@ class LLVMCompiler {
         if (!rawArg) return nullptr;
         return emitPrimitiveConversion(rawArg, target, pos);
     }
-    llvm::Value* adaptArgumentForParam(llvm::Value* v, AnyNode& argNode, llvm::Type* paramTy, size_t argIndex, bool paramIsRef = false) {
+    llvm::Value* adaptArgumentForParam(llvm::Value* v, AnyNode& argNode, llvm::Type* paramTy, size_t argIndex, bool paramIsRef = false,
+                                       bool paramIsUnsigned = false) {
         if (!v) return nullptr;
         llvm::Type* srcTy = v->getType();
         if (!paramIsRef && srcTy->isPointerTy()) {
-            if (getExpressionType(argNode, false).ends_with("&")) {
-                v = builder->CreateLoad(paramTy, v, "strip_ref");
-            }
+            if (getExpressionType(argNode, false).ends_with("&")) { v = builder->CreateLoad(paramTy, v, "strip_ref"); }
         }
         for (auto& [unionName, unionTy] : unionTypes) {
             if (srcTy == unionTy && !isUnionType(paramTy)) {
@@ -2770,7 +2802,7 @@ class LLVMCompiler {
             unsigned srcBits = srcTy->getIntegerBitWidth();
             unsigned dstBits = paramTy->getIntegerBitWidth();
             if (srcBits < dstBits) {
-                v = builder->CreateSExt(v, paramTy, "arg_sext");
+                v = paramIsUnsigned ? builder->CreateZExt(v, paramTy, "arg_zext") : builder->CreateSExt(v, paramTy, "arg_sext");
             } else if (srcBits > dstBits) {
                 v = builder->CreateTrunc(v, paramTy, "arg_trunc");
             }
@@ -2778,7 +2810,9 @@ class LLVMCompiler {
         }
         if (srcTy->isFloatTy() && paramTy->isDoubleTy()) { return builder->CreateFPExt(v, paramTy, "arg_fpext"); }
         if (srcTy->isDoubleTy() && paramTy->isFloatTy()) { return builder->CreateFPTrunc(v, paramTy, "arg_fptrunc"); }
-        if (srcTy->isIntegerTy() && paramTy->isFloatingPointTy()) { return builder->CreateSIToFP(v, paramTy, "arg_sitofp"); }
+        if (srcTy->isIntegerTy() && paramTy->isFloatingPointTy()) {
+            return paramIsUnsigned ? builder->CreateUIToFP(v, paramTy, "arg_uitofp") : builder->CreateSIToFP(v, paramTy, "arg_sitofp");
+        }
         if (srcTy->isFloatingPointTy() && paramTy->isIntegerTy()) { return builder->CreateFPToSI(v, paramTy, "arg_fptosi"); }
         if (llvm::StructType* st = llvm::dyn_cast<llvm::StructType>(paramTy); ArrayLiteralNode* arrayLit = safe_get<ArrayLiteralNode>(argNode)) {
             if (st && arrayLit) {
@@ -2818,7 +2852,7 @@ class LLVMCompiler {
                     continue;
                 }
                 if (defVal->getType()->isIntegerTy() && defVal->getType()->getIntegerBitWidth() < 32) {
-                    defVal = builder->CreateSExt(defVal, builder->getInt32Ty());
+                    defVal = is_unsigned_type(getExpressionType(argNode)) ? builder->CreateZExt(defVal, builder->getInt32Ty()) : builder->CreateSExt(defVal, builder->getInt32Ty());
                 } else if (defVal->getType()->isFloatTy()) {
                     defVal = builder->CreateFPExt(defVal, builder->getDoubleTy());
                 }
@@ -6052,7 +6086,6 @@ class LLVMCompiler {
     }
     llvm::Value* createJaggedArray(AnyNode& literalNode, int elemTypeCode, int depth);
     std::pair<bool, int> checkJagged(AnyNode& node);
-    llvm::Value* boolToQBool(llvm::Value* boolVal);
     void addRuntimeToModule();
     llvm::Function* synthesizeProceed(const std::string& proceedName, llvm::Function* nextTargetFunc, StatementsNode* onReturnBody, FuncDefNode& fn) {
         llvm::FunctionType* fTy = nextTargetFunc->getFunctionType();

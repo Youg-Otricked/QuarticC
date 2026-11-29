@@ -1727,12 +1727,6 @@ LLVMCompiler::LLVMCompiler(std::unordered_map<std::string, UserTypeInfo>& userTy
     arrayLengthsStack.push_back({});
     this->is_main = is_main;
 }
-
-llvm::Value* LLVMCompiler::boolToQBool(llvm::Value* boolVal) {
-    llvm::Value* ext = builder->CreateZExt(boolVal, builder->getInt8Ty());
-    llvm::Value* tripled = builder->CreateMul(ext, builder->getInt8(3));
-    return builder->CreateTrunc(tripled, builder->getIntNTy(2));
-}
 llvm::Value* LLVMCompiler::emitMethodCall(llvm::Function* method, llvm::Value* thisPtr, const std::vector<llvm::Value*>& args,
                                           const std::string& name) {
     auto callArgs = reconcileArgs(method, thisPtr, args);
@@ -1774,11 +1768,12 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         }
         llvm::Type* srcTy = value->getType();
         if (srcTy == dstTy) return value;
-        bool srcSigned = std::unordered_set<std::string>({"addr_t", "byte", "nibble", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
-                             .contains(getExpressionType((*bin)->left_node));
-        bool dstSigned = std::unordered_set<std::string>({"addr_t", "byte", "nibble", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
-                             .contains(typeNode->tok.value);
+        bool srcSigned = is_unsigned_type(getExpressionType((*bin)->left_node));
+        bool dstSigned = is_unsigned_type(typeNode->tok.value);
         if (srcTy->isIntegerTy() && dstTy->isIntegerTy()) {
+            if (srcSigned != dstSigned) {
+                warn("signed-unsigned-cast", get_pos(*bin), "casting between unsigned and signed integer types", "QC-W021");
+            }
             unsigned srcBits = srcTy->getIntegerBitWidth();
             unsigned dstBits = dstTy->getIntegerBitWidth();
             if (dstBits > srcBits) return srcSigned ? builder->CreateSExt(value, dstTy) : builder->CreateZExt(value, dstTy);
@@ -2036,25 +2031,33 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         } else if (lty->isIntegerTy() && rty->isIntegerTy()) {
             unsigned lBits = lty->getIntegerBitWidth();
             unsigned rBits = rty->getIntegerBitWidth();
+            bool srcSigned = is_unsigned_type(getExpressionType((*bin)->left_node));
+            bool dstSigned = is_unsigned_type(getExpressionType((*bin)->right_node));
             if (lBits == 1 || rBits == 1 || lBits == 2 || rBits == 2) {
             } else {
+                if (srcSigned != dstSigned) {
+                    warn("signed-unsigned-cast", get_pos(*bin), "casting between unsigned and signed integer types", "QC-W021");
+                }
                 if (lBits < rBits) {
-                    L = builder->CreateSExt(L, rty, "promote_int");
+                    L = srcSigned ? builder->CreateSExt(L, rty, "promote_int") : builder->CreateZExt(L, rty, "promote_int");
                     lty = rty;
                 } else if (rBits < lBits) {
-                    R = builder->CreateSExt(R, lty, "promote_int");
+                    R = dstSigned ? builder->CreateSExt(R, lty, "promote_int") : builder->CreateZExt(R, lty, "promote_int");
                     rty = lty;
                 }
             }
         } else if (lty->isIntegerTy() && rty->isFloatingPointTy()) {
-            L = builder->CreateSIToFP(L, rty, "int_to_float");
+            bool srcSigned = is_unsigned_type(getExpressionType((*bin)->left_node));
+            L = srcSigned ? builder->CreateSIToFP(L, rty, "int_to_float") : builder->CreateUIToFP(L, rty, "int_to_float");
             lty = rty;
         } else if (rty->isIntegerTy() && lty->isFloatingPointTy()) {
-            R = builder->CreateSIToFP(R, lty, "int_to_float");
+            bool srcSigned = is_unsigned_type(getExpressionType((*bin)->right_node));
+            R = srcSigned ? builder->CreateSIToFP(R, lty, "int_to_float") : builder->CreateUIToFP(R, lty, "int_to_float");
             rty = lty;
         }
     }
     bool isFloatTy = lty->isFloatingPointTy();
+    bool isUnsigned = is_unsigned_type(getExpressionType((*bin)->left_node));
     switch ((*bin)->op_tok.type) {
     case TokenType::PLUS:
         if (lty->isPointerTy() || rty->isPointerTy() || lty->isArrayTy()) {
@@ -2194,12 +2197,11 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on bool types", "QC-T015");
             return nullptr;
         }
-
         if (lty == builder->getIntNTy(2) || rty == builder->getIntNTy(2)) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
             return nullptr;
         }
-        return isFloatTy ? builder->CreateFDiv(L, R, "fdiv") : builder->CreateSDiv(L, R, "sdiv");
+        return isFloatTy ? builder->CreateFDiv(L, R, "fdiv") : isUnsigned ? builder->CreateUDiv(L, R, "udiv") : builder->CreateSDiv(L, R, "sdiv");
     case TokenType::MOD:
         if (lTyStr == "char" || rTyStr == "char") {
             cg_error((*bin)->op_tok.pos, "cannot perform this operation on char types", "QC-T018");
@@ -2302,9 +2304,9 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                 }
             }
             if (lBits < rBits) {
-                L = builder->CreateSExt(L, rty, "promote");
+                L = isUnsigned ? builder->CreateZExt(L, rty, "promote") : builder->CreateSExt(L, rty, "promote");
             } else if (rBits < lBits) {
-                R = builder->CreateSExt(R, lty, "promote");
+                R = isUnsigned ? builder->CreateZExt(R, lty, "promote") : builder->CreateSExt(R, lty, "promote");
             }
 
             return (op == TokenType::EQ_TO) ? builder->CreateICmpEQ(L, R, "icmpeq") : builder->CreateICmpNE(L, R, "icmpne");
@@ -2340,9 +2342,9 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                 }
             } else {
                 if (lBits < rBits) {
-                    L = builder->CreateSExt(L, rty, "promote");
+                    L = isUnsigned ? builder->CreateZExt(L, rty, "promote") : builder->CreateSExt(L, rty, "promote");
                 } else if (rBits < lBits) {
-                    R = builder->CreateSExt(R, lty, "promote");
+                    R = isUnsigned ? builder->CreateZExt(R, lty, "promote") : builder->CreateSExt(R, lty, "promote");
                 }
 
                 boolResult = (op == TokenType::QEQEQ) ? builder->CreateICmpEQ(L, R, "qicmpeq") : builder->CreateICmpNE(L, R, "qicmpne");
@@ -2373,10 +2375,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                 return nullptr;
             }
             if (lBits < rBits) {
-                L = builder->CreateSExt(L, R->getType());
+                L = isUnsigned ? builder->CreateZExt(L, R->getType()) : builder->CreateSExt(L, R->getType());
                 lty = L->getType();
             } else if (rBits < lBits) {
-                R = builder->CreateSExt(R, L->getType());
+                R = isUnsigned ? builder->CreateZExt(R, L->getType()) : builder->CreateSExt(R, L->getType());
                 rty = R->getType();
             }
         } else if (lty->isFloatingPointTy() && rty->isFloatingPointTy()) {
@@ -2393,10 +2395,26 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             return nullptr;
         }
         switch (op) {
-        case TokenType::LESS: return isFloatTy ? builder->CreateFCmpOLT(L, R, "fcmplt") : builder->CreateICmpSLT(L, R, "icmplt");
-        case TokenType::MORE: return isFloatTy ? builder->CreateFCmpOGT(L, R, "fcmpgt") : builder->CreateICmpSGT(L, R, "icmpgt");
-        case TokenType::LESS_EQ: return isFloatTy ? builder->CreateFCmpOLE(L, R, "fcmple") : builder->CreateICmpSLE(L, R, "icmple");
-        case TokenType::MORE_EQ: return isFloatTy ? builder->CreateFCmpOGE(L, R, "fcmpge") : builder->CreateICmpSGE(L, R, "icmpge");
+        case TokenType::LESS:
+            return isFloatTy    ? builder->CreateFCmpOLT(L, R, "fcmplt")
+                   : isUnsigned ? builder->CreateICmpULT(L, R, "icmplt")
+                                : builder->CreateICmpSLT(L, R, "icmplt");
+            ;
+        case TokenType::MORE:
+            return isFloatTy    ? builder->CreateFCmpOGT(L, R, "fcmpgt")
+                   : isUnsigned ? builder->CreateICmpUGT(L, R, "icmpgt")
+                                : builder->CreateICmpSGT(L, R, "icmpgt");
+            ;
+        case TokenType::LESS_EQ:
+            return isFloatTy    ? builder->CreateFCmpOLE(L, R, "fcmple")
+                   : isUnsigned ? builder->CreateICmpULE(L, R, "icmple")
+                                : builder->CreateICmpSLE(L, R, "icmple");
+            ;
+        case TokenType::MORE_EQ:
+            return isFloatTy    ? builder->CreateFCmpOGE(L, R, "fcmpge")
+                   : isUnsigned ? builder->CreateICmpUGE(L, R, "icmpge")
+                                : builder->CreateICmpSGE(L, R, "icmpge");
+            ;
         default: break;
         }
     }
@@ -3255,7 +3273,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
         }
         return nullptr;
     }
-
+    bool isUnsigned = is_unsigned_type(resolveVarType(fullName));
     llvm::Type* srcTy = rhs->getType();
     if (!destTy) return nullptr;
     if (srcTy != destTy) {
@@ -3313,11 +3331,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 rhs = builder->CreateTrunc(rhs, destTy, "trunc");
             } else if (srcBits < destBits) {
                 warn("implicit-extend", get_pos(*va), "implicit extension in assignment", "QC-W012");
-                rhs = builder->CreateSExt(rhs, destTy, "sext");
+                rhs = isUnsigned ? builder->CreateZExt(rhs, destTy, "zext") : builder->CreateSExt(rhs, destTy, "sext");
             }
         } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
             warn("implicit-int-float", get_pos(*va), "implicit cast between integer and decimal type in assignment", "QC-W013");
-            rhs = builder->CreateSIToFP(rhs, destTy, "i2f");
+            rhs = isUnsigned ? builder->CreateUIToFP(rhs, destTy, "i2f") : builder->CreateSIToFP(rhs, destTy, "i2f");
         } else {
             cg_error((*va)->var_name_tok.pos, "type mismatch in assignment in compiled mode", "QC-T033");
             return nullptr;
@@ -3467,12 +3485,21 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                     builder->CreateStore(newPtr, fieldPtr);
                     return newPtr;
                 }
+                bool isUnsigned = is_unsigned_type(resolvedFieldType);
                 switch (op) {
                 case TokenType::PLUS_EQ: rhsVal = isFloat ? builder->CreateFAdd(oldVal, rhsVal) : builder->CreateAdd(oldVal, rhsVal); break;
                 case TokenType::MINUS_EQ: rhsVal = isFloat ? builder->CreateFSub(oldVal, rhsVal) : builder->CreateSub(oldVal, rhsVal); break;
                 case TokenType::MUL_EQ: rhsVal = isFloat ? builder->CreateFMul(oldVal, rhsVal) : builder->CreateMul(oldVal, rhsVal); break;
-                case TokenType::DIV_EQ: rhsVal = isFloat ? builder->CreateFDiv(oldVal, rhsVal) : builder->CreateSDiv(oldVal, rhsVal); break;
-                case TokenType::MOD_EQ: rhsVal = isFloat ? builder->CreateFRem(oldVal, rhsVal) : builder->CreateSRem(oldVal, rhsVal); break;
+                case TokenType::DIV_EQ:
+                    rhsVal = isFloat      ? builder->CreateFDiv(oldVal, rhsVal)
+                             : isUnsigned ? builder->CreateUDiv(oldVal, rhsVal)
+                                          : builder->CreateSDiv(oldVal, rhsVal);
+                    break;
+                case TokenType::MOD_EQ:
+                    rhsVal = isFloat      ? builder->CreateFRem(oldVal, rhsVal)
+                             : isUnsigned ? builder->CreateURem(oldVal, rhsVal)
+                                          : builder->CreateSRem(oldVal, rhsVal);
+                    break;
                 case TokenType::RSH_EQ: rhsVal = builder->CreateAShr(oldVal, rhsVal); break;
                 case TokenType::LSH_EQ: rhsVal = builder->CreateShl(oldVal, rhsVal); break;
                 case TokenType::LRSH_EQ: rhsVal = builder->CreateLShr(oldVal, rhsVal); break;
@@ -3493,6 +3520,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
             return rhsVal;
         }
     }
+    bool isUnsigned = is_unsigned_type(getExpressionType((*asn)->target));
     if (ArrayLiteralNode* destructure = safe_get<ArrayLiteralNode>((*asn)->target)) {
         if (destructure->type.starts_with("(") && destructure->type.ends_with(")")) {
             llvm::Type* tupleType = llvmTypeFor(getExpressionType((*asn)->value));
@@ -3605,11 +3633,11 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                                     rhs = builder->CreateTrunc(rhs, destTy, "trunc");
                                 } else if (srcBits < destBits) {
                                     warn("implicit-extend", get_pos(va), "implicit extension in assignment", "QC-W012");
-                                    rhs = builder->CreateSExt(rhs, destTy, "sext");
+                                    rhs = isUnsigned ? builder->CreateZExt(rhs, destTy, "zext") : builder->CreateSExt(rhs, destTy, "sext");
                                 }
                             } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
                                 warn("implicit-int-float", get_pos(va), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                                rhs = builder->CreateSIToFP(rhs, destTy, "i2f");
+                                rhs = isUnsigned ? builder->CreateUIToFP(rhs, destTy, "i2f") : builder->CreateSIToFP(rhs, destTy, "i2f");
                             } else {
                                 cg_error(va->var_name_tok.pos, "type mismatch in assignment in compiled mode", "QC-T033");
                                 return nullptr;
@@ -3643,6 +3671,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 }
                 std::string lhsTypeStr = resolveTypeName(getTupleFieldType(destructure->type, i), false);
                 llvm::Type* destTy = llvmTypeFor(lhsTypeStr);
+                bool lhs_is_u = is_unsigned_type(lhsTypeStr);
                 if (!destTy) return nullptr;
                 llvm::Type* srcTy = rhsVal->getType();
                 if (srcTy != destTy) {
@@ -3653,19 +3682,16 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                         unsigned destBits = destTy->getIntegerBitWidth();
                         if (srcBits < destBits) {
                             warn("implicit-extend", get_pos(*asn), "implicit extension in assignment", "QC-W012");
-                            rhsVal = builder->CreateSExt(rhsVal, destTy, "sext");
+                            rhsVal = lhs_is_u ? builder->CreateZExt(rhsVal, destTy, "zext") : builder->CreateSExt(rhsVal, destTy, "sext");
                             srcTy = destTy;
                         } else if (srcBits > destBits) {
                             warn("truncation", get_pos(*asn), "implicit truncation in assignment", "QC-W011");
                             rhsVal = builder->CreateTrunc(rhsVal, destTy, "trunc");
                             srcTy = destTy;
                         }
-                    } else if (srcTy->isIntegerTy() && destTy->isFloatTy()) {
+                    } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
                         warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                        rhsVal = builder->CreateSIToFP(rhsVal, destTy, "i2f");
-                    } else if (srcTy->isIntegerTy() && destTy->isDoubleTy()) {
-                        warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                        rhsVal = builder->CreateSIToFP(rhsVal, destTy, "i2d");
+                        rhsVal = lhs_is_u ? builder->CreateUIToFP(rhsVal, destTy, "i2f") : builder->CreateSIToFP(rhsVal, destTy, "i2f");
                     } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
                         cg_error((*asn)->op_tok.pos, "cannot narrow double to float (loses precision)", "QC-S157");
                         return nullptr;
@@ -3792,7 +3818,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
 
                 if (srcBits < destBits) {
                     warn("implicit-extend", get_pos(*asn), "implicit extension in assignment", "QC-W012");
-                    rhsVal = builder->CreateSExt(rhsVal, destTy, "sext");
+                    rhsVal = isUnsigned ? builder->CreateZExt(rhsVal, destTy, "zext") : builder->CreateSExt(rhsVal, destTy, "sext");
                     srcTy = destTy;
                 } else if (srcBits > destBits) {
                     warn("truncation", get_pos(*asn), "implicit truncation in assignment", "QC-W011");
@@ -3801,11 +3827,11 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 }
             } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
                 warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                rhsVal = builder->CreateSIToFP(rhsVal, destTy, "i2f");
+                rhsVal = is_unsigned_type(rhsType) ? builder->CreateUIToFP(rhsVal, destTy, "i2f") : builder->CreateSIToFP(rhsVal, destTy, "i2f");
                 srcTy = destTy;
             } else if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
                 warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                rhsVal = builder->CreateFPToSI(rhsVal, destTy, "f2i");
+                rhsVal = isUnsigned ? builder->CreateFPToUI(rhsVal, destTy, "f2i") : builder->CreateFPToSI(rhsVal, destTy, "f2i");
                 srcTy = destTy;
             } else if (srcTy->isPointerTy() && !destTy->isPointerTy()) {
                 if (lhsTypeStr.ends_with("&")) {
@@ -3849,19 +3875,16 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
 
                 if (srcBits < destBits) {
                     warn("implicit-extend", get_pos(*asn), "implicit extension in assignment", "QC-W012");
-                    rhsVal = builder->CreateSExt(rhsVal, destTy, "sext");
+                    rhsVal = isUnsigned ? builder->CreateZExt(rhsVal, destTy, "zext") : builder->CreateSExt(rhsVal, destTy, "sext");
                     srcTy = destTy;
                 } else if (srcBits > destBits) {
                     warn("truncation", get_pos(*asn), "implicit truncation in assignment", "QC-W011");
                     rhsVal = builder->CreateTrunc(rhsVal, destTy, "trunc");
                     srcTy = destTy;
                 }
-            } else if (srcTy->isIntegerTy() && destTy->isFloatTy()) {
+            } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
                 warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                rhsVal = builder->CreateSIToFP(rhsVal, destTy, "i2f");
-            } else if (srcTy->isIntegerTy() && destTy->isDoubleTy()) {
-                warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                rhsVal = builder->CreateSIToFP(rhsVal, destTy, "i2d");
+                rhsVal = is_unsigned_type(rhsType) ? builder->CreateUIToFP(rhsVal, destTy, "i2f") : builder->CreateSIToFP(rhsVal, destTy, "i2f");
             } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
                 cg_error((*asn)->op_tok.pos, "cannot narrow double to float (loses precision)", "QC-S157");
                 return nullptr;
@@ -4032,8 +4055,16 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
     case TokenType::PLUS_EQ: newVal = isFloatTy ? builder->CreateFAdd(oldVal, rhsVal, "fadd") : builder->CreateAdd(oldVal, rhsVal, "add"); break;
     case TokenType::MINUS_EQ: newVal = isFloatTy ? builder->CreateFSub(oldVal, rhsVal, "fsub") : builder->CreateSub(oldVal, rhsVal, "sub"); break;
     case TokenType::MUL_EQ: newVal = isFloatTy ? builder->CreateFMul(oldVal, rhsVal, "fmul") : builder->CreateMul(oldVal, rhsVal, "mul"); break;
-    case TokenType::DIV_EQ: newVal = isFloatTy ? builder->CreateFDiv(oldVal, rhsVal, "fdiv") : builder->CreateSDiv(oldVal, rhsVal, "sdiv"); break;
-    case TokenType::MOD_EQ: newVal = isFloatTy ? builder->CreateFRem(oldVal, rhsVal, "frem") : builder->CreateSRem(oldVal, rhsVal, "srem"); break;
+    case TokenType::DIV_EQ:
+        newVal = isFloatTy    ? builder->CreateFDiv(oldVal, rhsVal, "fdiv")
+                 : isUnsigned ? builder->CreateUDiv(oldVal, rhsVal, "udiv")
+                              : builder->CreateSDiv(oldVal, rhsVal, "sdiv");
+        break;
+    case TokenType::MOD_EQ:
+        newVal = isFloatTy    ? builder->CreateFRem(oldVal, rhsVal, "frem")
+                 : isUnsigned ? builder->CreateURem(oldVal, rhsVal, "urem")
+                              : builder->CreateSRem(oldVal, rhsVal, "srem");
+        break;
     case TokenType::RSH_EQ: newVal = builder->CreateAShr(oldVal, rhsVal, "ashr"); break;
     case TokenType::LSH_EQ: newVal = builder->CreateShl(oldVal, rhsVal, "shl"); break;
     case TokenType::LRSH_EQ: newVal = builder->CreateLShr(oldVal, rhsVal, "lshr"); break;
@@ -5029,7 +5060,10 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 if (!value) return nullptr;
                 value = normalizeValue(value, call.arg_nodes.front());
                 if (!value->getType()->isIntegerTy(64)) {
-                    cg_error(get_pos(&call), "`double_bits argument one must be a 64 bit integer (`ai64u_t` and `ai64_t`, and `addr_t`/`long int` on 64 bit platforms)", "QC-DOUB");
+                    cg_error(
+                        get_pos(&call),
+                        "`double_bits argument one must be a 64 bit integer (`ai64u_t` and `ai64_t`, and `addr_t`/`long int` on 64 bit platforms)",
+                        "QC-DOUB");
                     return nullptr;
                 }
                 return builder->CreateBitCast(value, llvm::Type::getDoubleTy(context));
@@ -5093,10 +5127,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 if (!dstTy) return nullptr;
                 llvm::Type* srcTy = value->getType();
                 if (srcTy == dstTy) return value;
-                bool srcSigned = std::unordered_set<std::string>({"addr_t", "byte", "nibble", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
-                                     .contains(getExpressionType(call.arg_nodes.front()));
-                bool dstSigned = std::unordered_set<std::string>({"addr_t", "byte", "nibble", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
-                                     .contains(typeNode->tok.value);
+                bool srcSigned = is_unsigned_type(getExpressionType(call.arg_nodes.front()));
+                bool dstSigned = is_unsigned_type(typeNode->tok.value);
                 if (srcTy->isIntegerTy() && dstTy->isIntegerTy()) {
                     unsigned srcBits = srcTy->getIntegerBitWidth();
                     unsigned dstBits = dstTy->getIntegerBitWidth();
@@ -5252,20 +5284,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 llvm::Type* trTy = is_tr->getType();
                 llvm::Type* flTy = is_fl->getType();
                 if (trTy != flTy) {
-                    if (trTy->isIntegerTy() && flTy->isIntegerTy()) {
-                        unsigned trBits = trTy->getIntegerBitWidth();
-                        unsigned flBits = flTy->getIntegerBitWidth();
-                        unsigned commonBits = std::max(trBits, flBits);
-                        llvm::Type* commonTy = llvm::IntegerType::get(context, commonBits);
-                        if (trTy != commonTy) {
-                            builder->SetInsertPoint(thenEndBB);
-                            is_tr = builder->CreateSExt(is_tr, commonTy, "ternary_tr_promote");
-                        }
-                        if (flTy != commonTy) {
-                            builder->SetInsertPoint(elseEndBB);
-                            is_fl = builder->CreateSExt(is_fl, commonTy, "ternary_fl_promote");
-                        }
-                    } else {
+                    is_fl = castValue(is_fl, trTy, getExpressionType(*trIt), getExpressionType(*flIt), get_pos(&call));
+                    if (!is_fl) {
                         cg_error((*varAccess)->var_name_tok.pos, "arg 2 and 3 must have compatible types: " + funcName, "QC-T046");
                         return nullptr;
                     }
@@ -5753,6 +5773,18 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                                     (args.size() - call.arg_nodes.size() == 1 ? "" : "s"));
 
         return nullptr;
+    }
+    size_t idx_p = 0;
+    for (auto& node : call.arg_nodes) {
+        if (idx_p >= paramTypeStrings.size()) break;
+        std::string s = getExpressionType(node);
+        if (!s.starts_with("void") && !paramTypeStrings[idx_p].starts_with("void") &&
+            getIndirectionLevel(s) != getIndirectionLevel(paramTypeStrings[idx_p])) {
+            cg_error(get_pos(&call), "mismatching levels of pointer indirection on argument and function declaration", "QC-PTRL");
+            cg_error(get_pos(&call), s + " vs " + paramTypeStrings[idx_p]);
+            return nullptr;
+        }
+        idx_p++;
     }
     if (!paramTypeStrings.empty() && paramTypeStrings.back() == "...") {
         if (lastVarName == "<varadic>") {
@@ -7033,7 +7065,6 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
         return;
     }
     llvm::Type* srcTy = v->getType();
-    destTy = currentFunction->getReturnType();
     for (auto& [unionName, unionTy] : unionTypes) {
         if (srcTy == unionTy && !isUnionType(destTy)) {
             llvm::Value* dataPtr = builder->CreateExtractValue(v, 1, "union_data");
@@ -7073,7 +7104,7 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
         unsigned dstBits = destTy->getIntegerBitWidth();
         if (srcBits < dstBits) {
             warn("implicit-extend", get_pos(ret), "implicit extension in return", "QC-W012");
-            v = builder->CreateSExt(v, destTy, "arg_sext");
+            v = is_unsigned_type(getExpressionType(ret->value)) ? builder->CreateZExt(v, destTy, "arg_zext") : builder->CreateSExt(v, destTy, "arg_sext");
         } else if (srcBits > dstBits) {
             v = builder->CreateTrunc(v, destTy, "arg_trunc");
             warn("truncation", get_pos(ret), "implicit truncation in return", "QC-W011");
@@ -7089,11 +7120,11 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
     }
     if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
         warn("implicit-int-float", get_pos(ret), "implicit cast between integer and decimal type in return", "QC-W013");
-        v = builder->CreateSIToFP(v, destTy, "arg_sitofp");
+        v = is_unsigned_type(getExpressionType(ret->value)) ? builder->CreateUIToFP(v, destTy, "arg_uitofp") : builder->CreateSIToFP(v, destTy, "arg_sitofp");
     }
     if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
         warn("implicit-int-float", get_pos(ret), "implicit cast between integer and decimal type in return", "QC-W013");
-        v = builder->CreateFPToSI(v, destTy, "arg_fptosi");
+        v = is_unsigned_type(getExpressionType(ret->value)) ? builder->CreateFPToUI(v, destTy, "arg_fptoui") :builder->CreateFPToSI(v, destTy, "arg_fptosi");
     }
     if (destTy != v->getType()) {
         cg_error(get_pos(ret), "cannot implicitly cast this type to function return type");
