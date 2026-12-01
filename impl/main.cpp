@@ -21,6 +21,7 @@
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/SourceMgr.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
@@ -257,9 +258,13 @@ std::string removeExtension(const std::string& filename) {
     if (lastDot == std::string::npos) { return filename; }
     return filename.substr(0, lastDot);
 }
-int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, std::string tgt = "") {
-#ifndef X86_ONLY
-#ifndef __EMSCRIPTEN__
+static void initTargets() {
+    LLVMInitializeX86TargetInfo();
+    LLVMInitializeX86Target();
+    LLVMInitializeX86TargetMC();
+    LLVMInitializeX86AsmPrinter();
+    LLVMInitializeX86AsmParser();
+#if !defined(X86_ONLY) && !defined(__EMSCRIPTEN__)
     LLVMInitializeAArch64TargetInfo();
     LLVMInitializeAArch64Target();
     LLVMInitializeAArch64TargetMC();
@@ -270,15 +275,17 @@ int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, s
     LLVMInitializeARMTargetMC();
     LLVMInitializeARMAsmPrinter();
     LLVMInitializeARMAsmParser();
-#endif
     LLVMInitializeWebAssemblyTargetInfo();
     LLVMInitializeWebAssemblyTarget();
     LLVMInitializeWebAssemblyTargetMC();
     LLVMInitializeWebAssemblyAsmPrinter();
     LLVMInitializeWebAssemblyAsmParser();
 #endif
+}
+int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, std::string tgt = "") {
+    initTargets();
 #ifdef __EMSCRIPTEN__
-    llvm::Triple triple("wasm32-unknown-unknown");
+    llvm::Triple triple("x86_64-unknown-linux-musl");
     M.setTargetTriple(triple);
     std::string err;
     const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, err);
@@ -289,28 +296,27 @@ int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, s
     llvm::TargetOptions opt;
     if (debug) opt.DebuggerTuning = llvm::DebuggerKind::GDB;
     auto RM = llvm::Reloc::PIC_;
-    llvm::TargetMachine* TM = target->createTargetMachine(triple, "generic", "", opt, RM);
+    llvm::TargetMachine* TM = target->createTargetMachine(triple, "x86-64", "", opt, RM);
     M.setDataLayout(TM->createDataLayout());
     std::error_code EC;
-    llvm::raw_fd_ostream dest(outputPath, EC, llvm::sys::fs::OF_None);
-    if (EC) {
-        llvm::errs() << "Could not open file: " << EC.message() << "\n";
-        return 1;
+    {
+        llvm::raw_fd_ostream dest(outputPath, EC, llvm::sys::fs::OF_None);
+        if (EC) {
+            llvm::errs() << "Could not open file: " << EC.message() << "\n";
+            delete TM;
+            return 1;
+        }
+        llvm::legacy::PassManager PM;
+        if (TM->addPassesToEmitFile(PM, dest, nullptr, llvm::CodeGenFileType::ObjectFile)) {
+            llvm::errs() << "TargetMachine cannot emit file\n";
+            delete TM;
+            return 1;
+        }
+        PM.run(M);
     }
-    llvm::legacy::PassManager PM;
-    if (TM->addPassesToEmitFile(PM, dest, nullptr, llvm::CodeGenFileType::ObjectFile)) {
-        llvm::errs() << "TargetMachine cannot emit file\n";
-        return 1;
-    }
-    PM.run(M);
     delete TM;
     return 0;
 #else
-    LLVMInitializeX86TargetInfo();
-    LLVMInitializeX86Target();
-    LLVMInitializeX86TargetMC();
-    LLVMInitializeX86AsmPrinter();
-    LLVMInitializeX86AsmParser();
     llvm::Triple triple(tgt.empty() ? llvm::sys::getDefaultTargetTriple() : tgt);
     M.setTargetTriple(triple);
     std::string err;
@@ -340,6 +346,30 @@ int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, s
     return 0;
 #endif
 }
+#ifdef __EMSCRIPTEN__
+#include <filesystem>
+#include <lld/Common/Driver.h>
+static std::string find_in_sysroot(const std::string& root, std::initializer_list<const char*> names) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return "";
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec)) continue;
+        std::string name = it->path().filename().string();
+        for (const char* n : names)
+            if (name == n) return it->path().string();
+    }
+    return "";
+}
+LLD_HAS_DRIVER(elf)
+int link_in_process(const std::vector<std::string>& args_str) {
+    std::vector<const char*> args;
+    for (const auto& s : args_str) args.push_back(s.c_str());
+    lld::Result r = lld::lldMain(args, llvm::outs(), llvm::errs(), {{lld::Gnu, &lld::elf::link}});
+    return r.retCode;
+}
+#endif
 Mer run(std::string file, std::string text, RunConfig config = {}) {
     include_paths = config.include_dirs;
     if (config.translate_c) {
@@ -375,8 +405,10 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
     if (!home || !stdlib_dynamic_library) {
         if (!config.quiet_mode) std::cout << "QC_STDLIB/QC_STDLIB_LIBRARY environment variable not set: cannot use standard library.\n";
     } else {
-        if (config.stdlib_type == StdlibType::Static && !stdlib_static_library) std::cout << "cannot use static standard library: QC_STATIC_STDLIB_LIBRARY not set.\n";
-        if (config.stdlib_type == StdlibType::Debug && !stdlib_debug_library) std::cout << "cannot use debug standard library: QC_DEBUG_STDLIB_LIBRARY not set.\n";
+        if (config.stdlib_type == StdlibType::Static && !stdlib_static_library)
+            std::cout << "cannot use static standard library: QC_STATIC_STDLIB_LIBRARY not set.\n";
+        if (config.stdlib_type == StdlibType::Debug && !stdlib_debug_library)
+            std::cout << "cannot use debug standard library: QC_DEBUG_STDLIB_LIBRARY not set.\n";
         dir_aliases["std"] = std::string(home);
     }
     if (text.find("// @no-context") != std::string::npos) { config.use_context = false; }
@@ -604,6 +636,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
         // compiler
 #ifdef ENABLE_LLVM
         if (config.compile_mode) {
+            initTargets();
             llvm::LLVMContext* ctx = new llvm::LLVMContext();
             llvm::LLVMContext& context = *ctx;
             auto master_module = new llvm::Module("master_module", context);
@@ -613,13 +646,8 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                                                      : nullptr;
             if (config.debug_symbols) debug_files[get_pos(file_asts[file].statements).file_id] = dfile;
 #ifdef __EMSCRIPTEN__
-            LLVMInitializeWebAssemblyTargetInfo();
-            LLVMInitializeWebAssemblyTarget();
-            LLVMInitializeWebAssemblyTargetMC();
-
-            llvm::Triple triple("wasm32-unknown-unknown");
+            llvm::Triple triple("x86_64-unknown-linux-musl");
             master_module->setTargetTriple(triple);
-
             std::string target_err;
             const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_err);
             if (target) {
@@ -630,24 +658,8 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 delete TM;
             }
 #else
-#ifndef X86_ONLY
-            LLVMInitializeAArch64TargetInfo();
-            LLVMInitializeAArch64Target();
-            LLVMInitializeAArch64TargetMC();
-            LLVMInitializeARMTargetInfo();
-            LLVMInitializeARMTarget();
-            LLVMInitializeARMTargetMC();
-            LLVMInitializeWebAssemblyTargetInfo();
-            LLVMInitializeWebAssemblyTarget();
-            LLVMInitializeWebAssemblyTargetMC();
-#endif
-            LLVMInitializeX86TargetInfo();
-            LLVMInitializeX86Target();
-            LLVMInitializeX86TargetMC();
-
             llvm::Triple triple(config.target.empty() ? llvm::sys::getDefaultTargetTriple() : config.target);
             master_module->setTargetTriple(triple);
-
             std::string target_err;
             const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_err);
             if (target) {
@@ -667,6 +679,8 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                     err.print("runtime.ll", llvm::errs());
                     throw "Failed to load runtime.ll";
                 }
+                modulePtr->setTargetTriple(master_module->getTargetTriple());
+                modulePtr->setDataLayout(master_module->getDataLayout());
                 if (llvm::Linker::linkModules(*master_module, std::move(modulePtr))) { throw "Failed to link runtime module"; }
             }
             std::unordered_map<std::string, std::unordered_map<std::string, FunctionSignature>> db_sigs;
@@ -769,9 +783,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 db_globals[filepath] = comp.globals;
             }
             for (Diagnostic& diagnostic : diagnostics) {
-                if (diagnostic.level != "Warning") {
-                    return Mer{ast, resp, "Program exited with code: 1", diagnostics};
-                }
+                if (diagnostic.level != "Warning") { return Mer{ast, resp, "Program exited with code: 1", diagnostics}; }
             }
             std::string base_name = config.output_file.empty() ? "out" : removeExtension(config.output_file);
             size_t last_slash = base_name.find_last_of("/\\");
@@ -897,46 +909,74 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 std::cout.flush();
             }
             std::string final_exe = config.output_file.empty() ? config.dynamic ? "a.so" : "a.out" : config.output_file;
-            std::string link_cmd = "clang ";
+            int link_result = 0;
+#ifdef __EMSCRIPTEN__
+            std::string builtins = find_in_sysroot("/sysroot/lib", {"libclang_rt.builtins-x86_64.a", "libclang_rt.builtins.a"});
+            std::string crt1 = find_in_sysroot("/sysroot/lib", {"crt1.o"});
+            std::string crti = find_in_sysroot("/sysroot/lib", {"crti.o"});
+            std::string crtn = find_in_sysroot("/sysroot/lib", {"crtn.o"});
+            if (builtins.empty() || crt1.empty() || crti.empty() || crtn.empty()) {
+                diagnostics.push_back({new CTError("Sysroot is missing crt files or compiler-rt builtins (is /sysroot mounted?)",
+                                                   Position(Position::INVALID_FILE_ID, 0, 0, 0))});
+                return Mer{ast, resp, message, diagnostics};
+            }
+            std::vector<std::string> link_args = {"ld.lld", "-static", "--threads=1", "-o", final_exe, crt1, crti, obj_file};
+            for (const auto& p : config.link_o_files) link_args.push_back(p);
+            if (uses_std && config.stdlib_type != StdlibType::Disabled && stdlib_static_library) link_args.push_back(stdlib_static_library);
+            link_args.push_back("-L/sysroot/lib");
+            link_args.push_back("-lc");
+            link_args.push_back(builtins);
+            link_args.push_back(crtn);
+            link_result = link_in_process(link_args);
+#else
+            std::vector<std::string> link_args = {"clang"};
             if (config.dynamic) {
 #ifdef __APPLE__
-                link_cmd += "-dynamiclib ";
+                link_args.push_back("-dynamiclib");
 #else
-                link_cmd += "-shared ";
+                link_args.push_back("-shared");
 #endif
             }
-            link_cmd += obj_file;
-            for (const auto& path : config.link_o_files) { link_cmd += " " + path + " "; }
-            link_cmd += " -o " + final_exe;
-            for (const auto& path : to_link_dir) { link_cmd += " -L\"" + path + "\""; }
+            link_args.push_back(obj_file);
+            for (const auto& path : config.link_o_files) link_args.push_back(path);
+            link_args.push_back("-o");
+            link_args.push_back(final_exe);
+            for (const auto& path : to_link_dir) link_args.push_back("-L" + path);
             for (const auto& lib : to_link) {
                 if (lib.ends_with(".a") || lib.ends_with(".so") || lib.ends_with(".dylib")) {
-                    link_cmd += " \"" + lib + "\"";
+                    link_args.push_back(lib);
                 } else {
-                    link_cmd += " -l" + lib;
+                    link_args.push_back("-l" + lib);
                 }
             }
-            for (const auto& path : config.library_search_paths) { link_cmd += " -L\"" + path + "\""; }
+            for (const auto& path : config.library_search_paths) link_args.push_back("-L" + path);
             for (const auto& lib : config.libraries) {
                 if (lib.ends_with(".a") || lib.ends_with(".so") || lib.ends_with(".dylib") || lib.ends_with(".o")) {
-                    link_cmd += " \"" + lib + "\"";
+                    link_args.push_back(lib);
                 } else {
-                    link_cmd += " -l" + lib;
+                    link_args.push_back("-l" + lib);
                 }
             }
-            for (const std::string& arg : config.link_with) { link_cmd += " " + arg; }
-            link_cmd += " -lm";
-            // change to handle static/debug/none
+            for (const auto& arg : config.link_with) link_args.push_back(arg);
+#ifdef __linux__
+            link_args.push_back("-Wl,--as-needed");
+#endif
+            link_args.push_back("-lm");
             if (uses_std && config.stdlib_type != StdlibType::Disabled) {
-                std::string stdlib_type;
-                if (config.stdlib_type == StdlibType::Debug && stdlib_debug_library) stdlib_type = std::string(stdlib_debug_library);
-                else if (config.stdlib_type == StdlibType::Static && stdlib_static_library) stdlib_type = std::string(stdlib_static_library);
-                else stdlib_type = std::string(stdlib_dynamic_library);
-                link_cmd += " " + stdlib_type;
+                std::string stdlib_path;
+                if (config.stdlib_type == StdlibType::Debug && stdlib_debug_library)
+                    stdlib_path = stdlib_debug_library;
+                else if (config.stdlib_type == StdlibType::Static && stdlib_static_library)
+                    stdlib_path = stdlib_static_library;
+                else
+                    stdlib_path = stdlib_dynamic_library;
+                link_args.push_back(stdlib_path);
             }
-            if (config.debug) link_cmd += " -g";
-            if (!config.quiet_mode) std::cout << "Linking with command " + link_cmd << '\n';
-            int link_result = system(link_cmd.c_str());
+            if (config.debug) link_args.push_back("-g");
+            std::string link_cmd;
+            for (const auto& a : link_args) link_cmd += "\"" + a + "\" ";
+            link_result = system(link_cmd.c_str());
+#endif
             if (link_result != 0) {
                 diagnostics.push_back({new CTError("Failed to link object file", Position(Position::INVALID_FILE_ID, 0, 0, 0))});
                 return Mer{ast, resp, message, diagnostics};

@@ -20,7 +20,7 @@
 #if defined(_WIN32) || defined(_WIN64)
 #include <print>
 #endif
-const std::string ver = "x1.5.3p7";
+const std::string ver = "x1.5.4";
 #include <random>
 bool slow = false;
 void slow_print(const std::string& text, const std::string& color = "\033[0m", int min_delay_ms = 100, int max_delay_ms = 450) {
@@ -549,12 +549,14 @@ Examples:
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #include <fstream>
+#include <sstream>
 #include <vector>
+#include <cstdlib>
 static std::vector<char> binary_buffer;
 extern "C" {
 EMSCRIPTEN_KEEPALIVE
 int get_wasm_size() {
-    return binary_buffer.size();
+    return static_cast<int>(binary_buffer.size());
 }
 EMSCRIPTEN_KEEPALIVE
 char* get_wasm_ptr() {
@@ -564,62 +566,37 @@ EMSCRIPTEN_KEEPALIVE
 const char* run_quantumc_code(const char* code) {
     static std::string output;
     output.clear();
-
+    binary_buffer.clear();
     std::stringstream buffer;
     std::streambuf* old = std::cout.rdbuf(buffer.rdbuf());
-    // wow. comments in my codebase? crazy.
-    auto result = run::run("<wasm>", code,
-                           run::RunConfig{true,             // use_context
-                                          false,            // looser_types
-                                          false,            // print_ast
-                                          false,            // print_tokens
-                                          false,            // show_time
-                                          false,            // quiet_mode
-                                          false,            // raw
-                                          false,            // bst
-                                          false,            // compile_mode
-                                          false,            // interpret_mode
-                                          false,            // compile_only
-                                          true,             // object_only
-                                          false,            // debug
-                                          false,            // optimize
-                                          "O0",             // opt_level
-                                          "/working/a.out", // output_file
-                                          false,            // output_wasm
-                                          true,             // link runtime
-                                          false,            // dump tokens
-                                          "x86_64-unknown-linux-gnu"});
-    if (result.ast.error) {
-        output = result.ast.error->as_string();
-        std::cout.rdbuf(old);
-        return output.c_str();
-    } else if (!result.errors.empty()) {
-        output.clear();
-        bool has_warnings;
-        bool has_fatal;
-        for (const auto& diag : result.errors) {
-            std::string color;
-            if (diag.level == "Warning") {
-                color = YELLOW;
-                has_warnings = true;
-            } else if (diag.level == "Error") {
-                color = MAGENTA;
-                has_fatal = true;
-            } else if (diag.level == "Severe") {
-                color = RED;
-                has_fatal = true;
-            } else if (diag.level == "Fatal") {
-                color = RED;
-                has_fatal = true;
-            }
-
-            output += diag.error->as_string() + "\n";
-        }
-        std::cout.rdbuf(old);
-        return output.c_str();
-    }
+    run::RunConfig cfg;
+    cfg.compile_mode = true;
+    cfg.interpret_mode = false;
+    cfg.output_file = "/tmp/a.out";
+    cfg.target = "x86_64-unknown-linux-musl";
+    cfg.stdlib_type = run::StdlibType::Static;
+    cfg.library_search_paths = {"/sysroot/lib"};
+    setenv("QC_STDLIB", "/stdlib", 1);
+    setenv("QC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1)
+    setenv("QC_STATIC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1);
+    auto result = run::run("<wasm>", code, cfg);
     std::cout.rdbuf(old);
-    return "Success";
+    output = buffer.str();
+    if (!result.res.empty()) {
+        output += "\n" + result.message;
+    }
+    std::ifstream elf_file("/tmp/a.out", std::ios::binary | std::ios::ate);
+    if (elf_file.is_open()) {
+        std::streamsize size = elf_file.tellg();
+        elf_file.seekg(0, std::ios::beg);
+        if (size > 0) {
+            binary_buffer.resize(size);
+            elf_file.read(binary_buffer.data(), size);
+        }
+        elf_file.close();
+        std::remove("/tmp/a.out");
+    }
+    return output.c_str();
 }
 }
 #endif

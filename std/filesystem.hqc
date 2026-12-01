@@ -1,0 +1,377 @@
+//!===----------------------------------------------------------------------===!//
+//!
+//! Part of the QuarticC programming language standard library, MIT license.
+//!
+//!===----------------------------------------------------------------------===!//
+//!
+//! Standard Library filesystem library.
+
+namespace Exported {
+    #include <String, ./string.hqc>
+}
+namespace Filesystem {
+    /// forward declarations
+    class Path;
+    type DateTime = addr_t;
+    /// @name FileType
+    /// @summary Enum declaring file status types
+    enum FileType {
+        Unknown;
+        File;
+        Directory;
+        Symlink;
+        Other;
+    }
+    /// @name FileStatus
+    /// @summary A struct holding file information
+    struct FileStatus {
+        FileType filetype;
+        addr_t size;
+        addr_t created;
+        addr_t accessed;
+        addr_t modified;
+        short int permissions;
+        bool exists;
+    }
+    /// @name Path
+    /// @summary A filepath
+    class Path {
+        String::Str path;
+        /// @constructor
+        /// @param path A string. Path owns.
+        /// @summary Constructs a Path from a String::Str, taking ownership of the string.
+        Path(String::Str path);
+        /// @constructor
+        /// @param str A c string. Path owns.
+        /// @param len A addr_t, the length of the C string.
+        /// @summary Constructs a Path from the c string and length, taking ownership of the string.
+        Path(char *str, addr_t len);
+        /// @division
+        /// @param other A string, the other path.
+        /// @return A path, caller owns
+        /// @summary Concatenates two paths together. 
+        /// @example
+        /// @    // Assuming home is `/home/quarticc`
+        /// @    Filesystem::Path p = home / "tests"
+        /// @    // p is "/home/quarticc/tests"
+        Path operator/(String::Str other);
+        /// @division
+        /// @param other A path, the other path.
+        /// @return A path, caller owns
+        /// @summary Exact same as the Str overload, just for Path on Path.
+        Path operator/(Path other);
+        /// @divassign
+        /// @param other A string, the other path.
+        /// @return This, this owns
+        /// @summary Concatenates this path with another. / goes in the middle, always.
+        /// @example
+        /// @    // Assuming home is `/home/quarticc`
+        /// @    home /= "tests"
+        /// @    // home is "/home/quarticc/tests"
+        Path operator/=(String::Str other);
+        /// @divassign
+        /// @param other A path, the other path.
+        /// @return This, this owns
+        /// @summary Exact same as the Str overload, just for Path on Path.
+        Path operator/=(Path other);
+        /// @assign
+        /// @param other A path, the other path.
+        /// @return This, for chaining. This owns
+        /// @summary Updates this with another path, copying it's path. Takes ownership of other. Freeing both this and other will double free. Freeing other or this invalidates the other one.
+        /// @fail_example
+        /// @    Path p = ...
+        /// @    Path x = p;
+        /// @    ...
+        /// @    p._destroy();
+        //  @    x / ... // Reads garbage data, most likely crashes.
+        /// @    x._destroy(); // Crash: Double free.
+        /// @example 
+        /// @    Path p = ...
+        /// @    Path x = p;
+        /// @    ...
+        /// @    x._destroy();
+        /// @    // don't touch p.
+        Path& operator=(Path other);
+        /// @assign
+        /// @param other A string, the other path.
+        /// @return This, for chaining. This owns
+        /// @summary Same as above, but for strings. 
+        Path& operator=(String::Str other);
+        /// @name toString
+        /// @return The data of the path. This owns.
+        /// @summary Returns the data of the path.
+        String::Str toString();
+        /// @name c_str
+        /// @return The char* data of the path. This owns
+        /// @summary Returns the data of the path as a c string.
+        char *c_str();
+        /// @name isEmpty
+        /// @summary Returns true if the path is empty.
+        bool isEmpty();
+        /// @name isAbsolute
+        /// @summary Returns true if the path is a absolute path.
+        bool isAbsolute();
+        /// @name isRelative
+        /// @summary Returns true if the path is a relative path.
+        bool isRelative();
+        /// @name parent 
+        /// @summary Returns the parent of the path as a new path. Caller owns
+        Path parent();
+        /// @name filename
+        /// @summary Returns the path's filename as a string. Caller owns.
+        /// @example 
+        /// @    // assuming path is "/home/quarticc/lib/e2e.qc
+        /// @    String::Str file = path.filename(); // e2e.qc
+        String::Str filename();
+        /// @name extension
+        /// @summary Returns the file's file extension as a string. Caller owns.
+        /// @example 
+        /// @    // assuming path is "/home/quarticc/lib/e2e.qc
+        /// @    String::Str extension = path.extension(); // .qc
+        String::Str extension();
+        /// @name stem
+        /// @summary Returns the file's stem as a string. Caller owns.
+        /// @example 
+        /// @    // assuming path is "/home/quarticc/lib/e2e.qc
+        /// @    String::Str file = path.filename(); // e2e
+        String::Str stem();
+        /// @name hasFilename
+        /// @summary Returns true if the file's filename is empty.
+        bool hasFilename();
+        /// @name hasExtension
+        /// @summary Returns true if the file's filename is empty.
+        bool hasExtension();
+        /// @name hasParent
+        /// @summary Returns true if the file has a parent.
+        bool hasParent();
+        /// @name normalize
+        /// @summary Normalizes the path, returning a new Path that the caller owns.
+        /// @example 
+        /// @    Filesystem::Path("/home/user/.local/./../home/user/..").normalize(); // /home/user/home
+        Path normalize();
+        /// @name absolute
+        /// @summary Returns the path as a absolue path that the caller owns.
+        Path absolute();
+        /// @name canonical
+        /// @summary Returns the path canonicalized as a new Path that the caller owns.
+        /// @example
+        /// @    // assuming that /home/user/home is a symlink to my_dir:
+        /// @    Filesystem::Path("/home/user/.local/./../home/user/..").normalize(); // /home/user/my_dir
+        Path canonical();
+        /// @name exists 
+        /// @summary Returns true if the path exists.
+        bool exists();
+        /// @name fileSize
+        /// @summary Returns the size of the file at that path.
+        addr_t fileSize();
+        /// @name lastWriteTime
+        /// @summary Returns the last write time of the file at that path.
+        DateTime lastWriteTime();
+        /// @name lastAccessTime
+        /// @summary Returns the last access time of the file at that path.
+        DateTime lastAccessTime();
+        /// @name creationTime
+        /// @summary Returns the creation time of the file at that path.
+        DateTime creationTime();
+        /// @name status
+        /// @summary Returns a FileStatus containing the data of the status of the file at that path, following symlinks.
+        FileStatus status();
+        /// @name linkStatus
+        /// @summary Returns a FileStatus containing the data of the status of the file at that path, not following symlinks.
+        FileStatus linkStatus();
+        /// @name size
+        /// @summary Equivelent to fileSize
+        addr_t size();
+        /// @name isHidden
+        /// @summary Returns if the path is to a hidden file.
+        bool isHidden();
+        /// @name isFile
+        /// @summary Returns if the path is to a file.
+        bool isFile();
+        /// @name isDirectory
+        /// @summary Returns if the path is to a directory.
+        bool isDirectory();
+        /// @name isSymlink
+        /// @summary Returns if the path is to a symlink.
+        bool isSymlink(); 
+        /// @_destory
+        /// @inval this
+        void _destroy();
+    }
+    /// @name getCwd
+    /// @summary Returns the CWD as a new path that the caller owns. Panics if the current cwd can't be gotten.
+    Path getCwd();
+    /// @name InputStream
+    /// @summary Reads input from a file.
+    class InputStream {
+        private int fd;
+        private addr_t most_recent;
+        /// @constructor
+        /// @summary Default constructor.
+        InputStream();
+        /// @constructor
+        /// @param cpath The path to take input from, as a c string.
+        /// @summary Constructor from path, opening path. Does not take ownership of cpath.
+        InputStream(char *cpath);
+        /// @constructor
+        /// @param path The path to take input from.
+        /// @summary Constructor from path, opening path. Does not take ownership.
+        InputStream(Path path);
+        /// @name open
+        /// @param path The path to take input from.
+        /// @summary Opens path. Returns false if the path couldn't be opened.
+        bool open(Path path);
+        /// @name setFd
+        /// @param fd The fd to set.
+        /// @summary Changes fd to fd, closing the current one. Takes ownership of fd.
+        void setFd(int fd);
+        /// @name get
+        /// @summary Returns one char from the file and advances forward, returning '\0' if there are no more characters. Panics if reading fails.
+        char get();
+        /// @name getline
+        /// @param till The character to read to, defaulting to '\n'
+        /// @summary Returns input from the file up to till. Caller owns. Panics if reading fails.
+        char* getline(char till = '\n');
+        /// @name read 
+        /// @param dest The destination pointer. read does not take ownership.
+        /// @param count The size of dest, in bytes.
+        /// @summary Reads count bytes into dest.
+        void read(char *dest, addr_t count);
+        /// @name gcount
+        /// @summary Returns the last amount of bytes read.
+        addr_t gcount();
+        /// @name isOpen 
+        /// @summary Returns true if the file is open.
+        bool isOpen();
+        /// @name close 
+        /// @summary closes the file.
+        void close();
+        /// @name _destroy
+        /// @inval this
+        void _destroy();
+    }
+    /// @name OutputStream
+    /// @summary Writes to a file.
+    class OutputStream {
+        private int fd;
+        /// @constructor
+        /// @summary Default constructor.
+        OutputStream();
+        /// @constructor
+        /// @param cpath The path to write to, as a c string.
+        /// @summary Constructor from path, opening path. Does not take ownership of cpath.
+        OutputStream(char *cpath);
+        /// @constructor
+        /// @param path The path to write to.
+        /// @summary Constructor from path, opening path. Does not take ownership.
+        OutputStream(Path path);
+        /// @name open
+        /// @param path The path to write to.
+        /// @summary Opens path. Returns false if the path couldn't be opened.
+        bool open(Path path);
+        /// @name setFd
+        /// @param fd The fd to set.
+        /// @summary Changes fd to fd, closing the current one. Takes ownership of fd.
+        void setFd(int fd);
+        /// @name put
+        /// @param c The character to write.
+        /// @summary Writes one char to the file. Panics if writing fails.
+        void put(char c);
+        /// @name write
+        /// @param data The null-terminated c string to write. write does not take ownership.
+        /// @summary Writes data to the file, not including the terminator. Panics if writing fails.
+        void write(char *data);
+        /// @name write
+        /// @param data The string to write. write does not take ownership.
+        /// @summary Same as above, but for strings.
+        void write(String::Str data);
+        /// @name write
+        /// @param data The data to write. write does not take ownership.
+        /// @param count The number of bytes to write.
+        /// @summary Writes count bytes from data. Unlike the c string overload, data can contain NUL bytes.
+        void write(char *data, addr_t count);
+        /// @name isOpen 
+        /// @summary Returns true if the file is open.
+        bool isOpen();
+        /// @name close 
+        /// @summary closes the file.
+        void close();
+        /// @name _destroy
+        /// @inval this
+        void _destroy();
+    }
+    /// @name RWStream
+    /// @summary Reads and writes a file through a single fd. Has InputStream's reading methods and OutputStream's writing methods, and everything else (constructors, open, close, _destroy) behaves the same as InputStream.
+    class RWStream {
+        private int fd;
+        private addr_t most_recent_read;
+        RWStream();
+        RWStream(char *cpath);
+        RWStream(Path path);
+        bool open(Path path);
+        void setFd(int fd);
+        void put(char c);
+        void write(char *data);
+        char get();
+        char* getline(char till = '\n');
+        void read(char *dest, addr_t count);
+        addr_t gcount();
+        bool isOpen();
+        void close();
+        void _destroy();
+    }
+    /// @name DirectoryIterator
+    /// @summary Iterates over the entries of a directory. Closing and _destroy work the same as the streams.
+    class DirectoryIterator {
+        /// @constructor
+        /// @summary Default constructor.
+        DirectoryIterator();
+        /// @constructor
+        /// @param path The directory to iterate over.
+        /// @summary Opens path for iteration. Check isOpen() to see if it worked.
+        DirectoryIterator(Path path);
+        /// @name hasNext
+        /// @summary Returns true if there is another entry.
+        bool hasNext();
+        /// @name next
+        /// @summary Returns the next entry as a new path that the caller owns.
+        Path next();
+        /// @name close
+        /// @summary Closes the directory.
+        void close();
+        /// @name isOpen
+        /// @summary Returns true if the directory is open.
+        bool isOpen();
+        /// @name _destroy
+        /// @inval this
+        void _destroy();
+    }
+    /// @name createDirectory
+    /// @param path The directory to create.
+    /// @param mode The permissions of the new directory, defaulting to 0o755.
+    /// @summary Creates one directory. Returns false if it couldn't be created.
+    bool createDirectory(Path path, int mode = 0o755);
+    /// @name createDirectories
+    /// @param path The directory to create.
+    /// @summary Creates path and any missing parents. Returns false if it couldn't be created.
+    bool createDirectories(Path path);
+    /// @name remove
+    /// @param path The file or empty directory to remove.
+    /// @summary Removes a single file or empty directory. Returns false if it couldn't be removed.
+    bool remove(Path path);
+    /// @name removeAll
+    /// @param path The file or directory to remove.
+    /// @summary Removes path and, if it's a directory, everything inside it. Returns false if it couldn't be removed.
+    bool removeAll(Path path);
+    /// @name move
+    /// @param from The path to move.
+    /// @param to The destination.
+    /// @summary Moves from to to. Returns false if it couldn't be moved.
+    bool move(Path from, Path to);
+    /// @name copy
+    /// @param source The path to copy.
+    /// @param destination The destination.
+    /// @summary Copies source to destination. Returns false if the copy failed.
+    void copy(Path source, Path destination);
+}
+

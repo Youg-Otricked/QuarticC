@@ -785,7 +785,10 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                         }
                         llvm::Function* parentCtor = findMethodOverload(classInfo.baseClassName, classInfo.baseClassName, parentArgs);
                         if (parentCtor) {
-                            std::vector<llvm::Value*> allArgs = reconcileArgs(parentCtor, currentThis, parentArgs);
+                            std::vector<std::string> out;
+                            for (const auto& n : method.parentConstructorCall->arg_nodes)
+                                out.push_back(resolveTypeName(getExpressionType(n, false), false));
+                            std::vector<llvm::Value*> allArgs = reconcileArgs(parentCtor, currentThis, parentArgs, {}, out);
                             builder->CreateCall(parentCtor, allArgs);
                         } else {
                             Position pos = get_pos(method.parentConstructorCall);
@@ -1209,6 +1212,11 @@ void LLVMCompiler::generateStruct(const std::string& mapKey, UserTypeInfo& info)
         }
         llvm::Type* ty = llvmTypeFor(field.type);
         fieldTypes.push_back(ty);
+        if (ty == nullptr) {
+            cg_error(info.pos, "no such type " + field.type, "QC-TYPN");
+            namespaceStack = oldNamespaceStack;
+            return;
+        }
     }
     if (structTypes[mapKey]->isOpaque()) { structTypes[mapKey]->setBody(fieldTypes); }
     namespaceStack = oldNamespaceStack;
@@ -2707,7 +2715,14 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                         }
                         llvm::Function* ctor = findMethodOverload(mangledName, ctorMethodName, args);
                         if (ctor) {
-                            std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, args);
+                            std::vector<std::string> paramTypes;
+                            if (ctorInfo) {
+                                for (const auto& p : ctorInfo->params) {
+                                    if (p.type.value == "...") break;
+                                    paramTypes.push_back(resolveTypeName(p.type.value, false));
+                                }
+                            }
+                            std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, args, paramTypes, arg_types);
                             builder->CreateCall(ctor, allArgs);
                             std::string mangledName = buildMangledName(qcType, genericParams);
                             auto vtableIt = vtables.find(mangledName);
@@ -2735,7 +2750,18 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     std::string mangledName = buildMangledName(qcType, genericParams);
                     if (llvm::Function* ctor = findMethodOverload(
                             mangledName, baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1), {rhs})) {
-                        std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, {rhs});
+                        std::vector<std::string> arg_types;
+                        for (auto& argNode : (*call)->arg_nodes) { arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false)); }
+                        ClassMethodInfo* ctorInfo = findMethodInfo(
+                            mangledName, baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1), arg_types);
+                        std::vector<std::string> paramTypes;
+                        if (ctorInfo) {
+                            for (const auto& p : ctorInfo->params) {
+                                if (p.type.value == "...") break;
+                                paramTypes.push_back(resolveTypeName(p.type.value, false));
+                            }
+                        }
+                        std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, {rhs}, paramTypes, arg_types);
                         builder->CreateCall(ctor, allArgs);
                         auto vtableIt = vtables.find(mangledName);
                         if (vtableIt != vtables.end()) {
@@ -2986,9 +3012,15 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                             i++;
                         }
                         llvm::Function* ctor = findMethodOverload(qcType, ctorMethodName, args);
-
                         if (ctor) {
-                            std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, args);
+                            std::vector<std::string> paramTypes;
+                            if (ctorInfo) {
+                                for (const auto& p : ctorInfo->params) {
+                                    if (p.type.value == "...") break;
+                                    paramTypes.push_back(resolveTypeName(p.type.value, false));
+                                }
+                            }
+                            std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, args, paramTypes, arg_types);
                             builder->CreateCall(ctor, allArgs);
                             auto vtableIt = vtables.find(qcType);
                             if (vtableIt != vtables.end()) {
@@ -3011,7 +3043,20 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     if (rhs->getType() != classTy) {
                         if (llvm::Function* ctor = findMethodOverload(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1),
                                                                       {rhs})) {
-                            std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, {rhs});
+                            std::vector<std::string> arg_types;
+                            for (auto& argNode : (*call)->arg_nodes) {
+                                arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false));
+                            }
+                            ClassMethodInfo* ctorInfo = findMethodInfo(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1),
+                                                                       arg_types);
+                            std::vector<std::string> paramTypes;
+                            if (ctorInfo) {
+                                for (const auto& p : ctorInfo->params) {
+                                    if (p.type.value == "...") break;
+                                    paramTypes.push_back(resolveTypeName(p.type.value, false));
+                                }
+                            }
+                            std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, instance, {rhs}, paramTypes, arg_types);
                             builder->CreateCall(ctor, allArgs);
                             auto vtableIt = vtables.find(qcType);
                             if (vtableIt != vtables.end()) {
@@ -3277,66 +3322,9 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
     llvm::Type* srcTy = rhs->getType();
     if (!destTy) return nullptr;
     if (srcTy != destTy) {
-        if (srcTy->isPointerTy() && !destTy->isPointerTy()) {
-            llvm::Type* newbase = llvmTypeFor(getExpressionType((*va)->value_node));
-            if (!newbase->isPointerTy()) {
-                rhs = builder->CreateLoad(newbase, rhs);
-                srcTy = newbase;
-            }
-        }
-        if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
-            warn("implicit-extend", get_pos(*va), "implicit extension in assignment", "QC-W012");
-            rhs = builder->CreateFPExt(rhs, destTy, "f2d");
-        } else if (srcTy->isArrayTy() && destTy->isPointerTy()) {
-            rhs = this->decayArrayToPointer(rhs);
-        } else if (srcTy->isPointerTy() && destTy->isArrayTy()) {
-            auto* arr_alloca = builder->CreateAlloca(srcTy);
-            builder->CreateStore(rhs, arr_alloca);
-            rhs = builder->CreateGEP(srcTy, arr_alloca, {builder->getInt32(0), builder->getInt32(0)});
-        } else if (srcTy->isArrayTy() && destTy->isArrayTy()) {
-            auto* srcArrTy = llvm::cast<llvm::ArrayType>(srcTy);
-            auto* destArrTy = llvm::cast<llvm::ArrayType>(destTy);
-            if (srcArrTy->getElementType() != destArrTy->getElementType()) {
-                cg_error((*va)->var_name_tok.pos, "array element type mismatch in assignment", "QC-T032");
-                return nullptr;
-            }
-            uint64_t srcLen = srcArrTy->getNumElements();
-            uint64_t destLen = destArrTy->getNumElements();
-            if (srcLen > destLen) {
-                cg_error((*va)->var_name_tok.pos, "source array is larger than destination array", "QC-S148");
-                return nullptr;
-            }
-            if (!rhs->getType()->isPointerTy()) {
-                auto* tmp = createEntryAlloca("src_array_tmp", srcArrTy);
-                builder->CreateStore(rhs, tmp);
-                rhs = tmp;
-            }
-            llvm::AllocaInst* newArr = createEntryAlloca("array_copy", destArrTy);
-            uint64_t bytes = srcLen * srcArrTy->getElementType()->getPrimitiveSizeInBits() / 8;
-            builder->CreateMemCpy(newArr, llvm::MaybeAlign(), rhs, llvm::MaybeAlign(), bytes);
-            if (destLen > srcLen) {
-                llvm::Value* zeroStart = builder->CreateGEP(destArrTy, newArr, {builder->getInt32(0), builder->getInt32(srcLen)});
-                uint64_t zeroBytes = (destLen - srcLen) * srcArrTy->getElementType()->getPrimitiveSizeInBits() / 8;
-                builder->CreateMemSetInline(zeroStart, llvm::MaybeAlign(), builder->getInt8(0), builder->getInt64(zeroBytes));
-            }
-            rhs = newArr;
-        } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
-            cg_error((*va)->var_name_tok.pos, "cannot assign double to float (loses percision)", "QC-S149");
-            return nullptr;
-        } else if (srcTy->isIntegerTy() && destTy->isIntegerTy()) {
-            unsigned srcBits = srcTy->getIntegerBitWidth();
-            unsigned destBits = destTy->getIntegerBitWidth();
-            if (srcBits > destBits) {
-                warn("truncation", get_pos(*va), "implicit truncation in assignment", "QC-W011");
-                rhs = builder->CreateTrunc(rhs, destTy, "trunc");
-            } else if (srcBits < destBits) {
-                warn("implicit-extend", get_pos(*va), "implicit extension in assignment", "QC-W012");
-                rhs = isUnsigned ? builder->CreateZExt(rhs, destTy, "zext") : builder->CreateSExt(rhs, destTy, "sext");
-            }
-        } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
-            warn("implicit-int-float", get_pos(*va), "implicit cast between integer and decimal type in assignment", "QC-W013");
-            rhs = isUnsigned ? builder->CreateUIToFP(rhs, destTy, "i2f") : builder->CreateSIToFP(rhs, destTy, "i2f");
-        } else {
+        rhs = castValue(rhs, destTy, resolveTypeName(resolveVarType(fullName), false),
+                        resolveTypeName(getExpressionType((*va)->value_node, false), false));
+        if (!rhs) {
             cg_error((*va)->var_name_tok.pos, "type mismatch in assignment in compiled mode", "QC-T033");
             return nullptr;
         }
@@ -3579,66 +3567,9 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                         llvm::AllocaInst* var = createEntryAlloca(name, rhs->getType());
                         llvm::Type* srcTy = rhs->getType();
                         if (srcTy != destTy) {
-                            if (srcTy->isPointerTy() && !destTy->isPointerTy()) {
-                                llvm::Type* newbase = llvmTypeFor(resolveTypeName(getTupleFieldType(destructure->type, i), false));
-                                if (!newbase->isPointerTy()) {
-                                    rhs = builder->CreateLoad(newbase, rhs);
-                                    srcTy = newbase;
-                                }
-                            }
-                            if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
-                                warn("implicit-extend", get_pos(va), "implicit extension in assignment", "QC-W012");
-                                rhs = builder->CreateFPExt(rhs, destTy, "f2d");
-                            } else if (srcTy->isArrayTy() && destTy->isPointerTy()) {
-                                rhs = this->decayArrayToPointer(rhs);
-                            } else if (srcTy->isPointerTy() && destTy->isArrayTy()) {
-                                auto* arr_alloca = builder->CreateAlloca(srcTy);
-                                builder->CreateStore(rhs, arr_alloca);
-                                rhs = builder->CreateGEP(srcTy, arr_alloca, {builder->getInt32(0), builder->getInt32(0)});
-                            } else if (srcTy->isArrayTy() && destTy->isArrayTy()) {
-                                auto* srcArrTy = llvm::cast<llvm::ArrayType>(srcTy);
-                                auto* destArrTy = llvm::cast<llvm::ArrayType>(destTy);
-                                if (srcArrTy->getElementType() != destArrTy->getElementType()) {
-                                    cg_error(va->var_name_tok.pos, "array element type mismatch in assignment", "QC-T032");
-                                    return nullptr;
-                                }
-                                uint64_t srcLen = srcArrTy->getNumElements();
-                                uint64_t destLen = destArrTy->getNumElements();
-                                if (srcLen > destLen) {
-                                    cg_error(va->var_name_tok.pos, "source array is larger than destination array", "QC-S148");
-                                    return nullptr;
-                                }
-                                if (!rhs->getType()->isPointerTy()) {
-                                    auto* tmp = createEntryAlloca("src_array_tmp", srcArrTy);
-                                    builder->CreateStore(rhs, tmp);
-                                    rhs = tmp;
-                                }
-                                llvm::AllocaInst* newArr = createEntryAlloca("array_copy", destArrTy);
-                                uint64_t bytes = srcLen * srcArrTy->getElementType()->getPrimitiveSizeInBits() / 8;
-                                builder->CreateMemCpy(newArr, llvm::MaybeAlign(), rhs, llvm::MaybeAlign(), bytes);
-                                if (destLen > srcLen) {
-                                    llvm::Value* zeroStart = builder->CreateGEP(destArrTy, newArr, {builder->getInt32(0), builder->getInt32(srcLen)});
-                                    uint64_t zeroBytes = (destLen - srcLen) * srcArrTy->getElementType()->getPrimitiveSizeInBits() / 8;
-                                    builder->CreateMemSetInline(zeroStart, llvm::MaybeAlign(), builder->getInt8(0), builder->getInt64(zeroBytes));
-                                }
-                                rhs = newArr;
-                            } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
-                                cg_error(va->var_name_tok.pos, "cannot assign double to float (loses percision)", "QC-S149");
-                                return nullptr;
-                            } else if (srcTy->isIntegerTy() && destTy->isIntegerTy()) {
-                                unsigned srcBits = srcTy->getIntegerBitWidth();
-                                unsigned destBits = destTy->getIntegerBitWidth();
-                                if (srcBits > destBits) {
-                                    warn("truncation", get_pos(va), "implicit truncation in assignment", "QC-W011");
-                                    rhs = builder->CreateTrunc(rhs, destTy, "trunc");
-                                } else if (srcBits < destBits) {
-                                    warn("implicit-extend", get_pos(va), "implicit extension in assignment", "QC-W012");
-                                    rhs = isUnsigned ? builder->CreateZExt(rhs, destTy, "zext") : builder->CreateSExt(rhs, destTy, "sext");
-                                }
-                            } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
-                                warn("implicit-int-float", get_pos(va), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                                rhs = isUnsigned ? builder->CreateUIToFP(rhs, destTy, "i2f") : builder->CreateSIToFP(rhs, destTy, "i2f");
-                            } else {
+                            rhs = castValue(rhs, destTy, resolveTypeName(resolveVarType(getExpressionType((*asn)->target, false)), false),
+                                            resolveTypeName(qcType, false));
+                            if (!rhs) {
                                 cg_error(va->var_name_tok.pos, "type mismatch in assignment in compiled mode", "QC-T033");
                                 return nullptr;
                             }
@@ -3783,6 +3714,152 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
         return nullptr;
     }
     llvm::Type* srcTy = rhsVal->getType();
+    llvm::Value *newVal = rhsVal;
+    if ((*asn)->op_tok.type == TokenType::EQ) {
+        if (auto structTy = llvm::dyn_cast<llvm::StructType>(destTy)) {
+            if (structTy->hasName()) {
+                std::string className = structTy->getName().str();
+                if (genericiseOrFindClass(className)) {
+                    if (auto* arrLit = std::get_if<ArrayLiteralNode*>(&(*asn)->value)) {
+                        std::string lhsType = getExpressionType((*asn)->target, false);
+                        if (userTypes.count(baseTypeName(lhsType))) {
+                            llvm::Value* len = builder->getInt32((*arrLit)->elements.size());
+                            rhsVal = decayArrayToPointer(rhsVal);
+                            if (rhsVal == nullptr) { return nullptr; }
+                            llvm::Function* opMethod = findMethodOverload(className, "operator[]=", {rhsVal, len});
+                            if (opMethod) {
+                                llvm::Value* lhsAlloc = emitLValue((*asn)->target);
+                                return emitMethodCall(opMethod, lhsAlloc, {rhsVal, len}, "operator[]=");
+                            }
+                            cg_error((*asn)->op_tok.pos, "class " + className + " has no valid matching operator[]=", "QC-S159");
+                            addMethodNotes(className, "operator[]=", {len}, (*asn)->op_tok.pos);
+                            return nullptr;
+                        }
+                    }
+                    std::vector<llvm::Value*> args = {rhsVal};
+                    llvm::Function* opMethod = findMethodOverload(className, "operator=", args);
+                    if (opMethod) {
+                        llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
+                        if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
+                            rhsVal = builder->CreateLoad(expectedRhsTy, rhsVal, "op_rhs_load");
+                        }
+                        ClassMethodInfo* mthdInfo = findMethodInfo(className, getCombinationalOperatorMethodName((*asn)->op_tok.type),
+                                                                   {resolveTypeName(getExpressionType((*asn)->value), false)});
+                        std::vector<std::string> paramTypes;
+                        if (mthdInfo)
+                            for (auto& param : mthdInfo->params) paramTypes.push_back(resolveTypeName(param.type.value, false));
+                        std::vector<llvm::Value*> allArgs = reconcileArgs(opMethod, alloc, {rhsVal}, paramTypes,
+                                                                          {resolveTypeName(getExpressionType((*asn)->value), false)});
+                        llvm::Value* callResult = builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
+                        return callResult;
+                    }
+                }
+                std::string destClassName = structTy->getName().str();
+                std::string srcClassName = getExpressionType((*asn)->value);
+                if (classTypes.count(destClassName) && classTypes.count(srcClassName)) {
+                    auto& srcInfo = userTypes.at(baseTypeName(srcClassName));
+                    if (srcInfo.baseClassName == destClassName) {
+                        builder->CreateStore(newVal, alloc);
+                        auto vtableIt = vtables.find(srcClassName);
+                        if (vtableIt != vtables.end()) {
+                            llvm::Value* vptrField = builder->CreateStructGEP(structTy, alloc, 0, "vptr_fix");
+                            builder->CreateStore(vtableIt->second, vptrField);
+                        }
+                        return newVal;
+                    }
+                }
+            }
+        }
+    } else {
+        if (auto structTy = llvm::dyn_cast<llvm::StructType>(destTy)) {
+            if (structTy->hasName()) {
+                std::string className = structTy->getName().str();
+                if (genericiseOrFindClass(className)) {
+                    std::vector<llvm::Value*> args = {rhsVal};
+                    llvm::Function* opMethod = findMethodOverload(className, getCombinationalOperatorMethodName((*asn)->op_tok.type), args);
+                    if (opMethod) {
+                        llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
+                        if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
+                            rhsVal = builder->CreateLoad(expectedRhsTy, rhsVal, "op_rhs_load");
+                        }
+                        ClassMethodInfo* mthdInfo = findMethodInfo(className, getCombinationalOperatorMethodName((*asn)->op_tok.type),
+                                                                   {resolveTypeName(getExpressionType((*asn)->value), false)});
+                        std::vector<std::string> paramTypes;
+                        if (mthdInfo)
+                            for (auto& param : mthdInfo->params) paramTypes.push_back(resolveTypeName(param.type.value, false));
+                        std::vector<llvm::Value*> allArgs = reconcileArgs(opMethod, alloc, {rhsVal}, paramTypes,
+                                                                          {resolveTypeName(getExpressionType((*asn)->value), false)});
+                        llvm::Value* callResult = builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
+                        return callResult;
+                    }
+                } else if (auto it = userTypes.find(className);
+                           it != userTypes.end() && it->second.kind != UserTypeKind::Concept && it->second.kind != UserTypeKind::Modifier) {
+                    std::string opMethodName = getOperatorMethodName((*asn)->op_tok.type);
+                    if (!opMethodName.empty()) {
+                        auto fit = functions.find(className + "_" + opMethodName);
+                        if (fit != functions.end()) {
+                            llvm::Function* opMethod = fit->second;
+                            std::vector<llvm::Value*> allArgs = reconcileArgs(opMethod, alloc, {rhsVal}, {}, {getExpressionType((*asn)->value)});
+                            return builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
+                        }
+                    }
+                }
+                cg_error(get_pos(*asn), "no valid overload to " + getCombinationalOperatorMethodName((*asn)->op_tok.type) + " found", "QC-O001");
+                struct Candidate {
+                    int score;
+                    ClassMethodInfo* method;
+                };
+                std::vector<Candidate> candidates;
+                for (auto& method : userTypes.at(baseTypeName(baseTypeName(className))).classMethods) {
+                    if (method.is_constructor || (method.name_tok.value != getCombinationalOperatorMethodName((*asn)->op_tok.type))) continue;
+                    int score = 0;
+                    size_t argCount = 1;
+                    size_t paramCount = 1;
+                    if (srcTy == destTy) {
+                        score += 3;
+                    } else if ((srcTy->isIntegerTy() || srcTy->isFloatTy() || srcTy->isDoubleTy()) &&
+                               (destTy->isIntegerTy() || destTy->isFloatTy() || destTy->isDoubleTy())) {
+                        score += 1;
+                    } else if (srcTy->isPointerTy() && destTy->isPointerTy()) {
+                        score += 1;
+                    } else {
+                        score -= 3;
+                    }
+                    candidates.push_back({score, &method});
+                }
+                if (candidates.empty()) {
+                    std::vector<std::pair<int, std::string>> suggestions;
+                    for (auto& method : userTypes[baseTypeName(className)].classMethods) {
+                        int distance = levenshteinDistance(getCombinationalOperatorMethodName((*asn)->op_tok.type), method.name_tok.value);
+                        if (distance <= 2) { suggestions.push_back({distance, method.name_tok.value}); }
+                    }
+                    std::sort(suggestions.begin(), suggestions.end());
+                    if (!suggestions.empty()) {
+                        std::string note = "similar methods:";
+                        for (auto& [distance, name] : suggestions) { note += "\n  - `" + name + "`"; }
+                        cg_note(get_pos(*asn), note);
+                    }
+                    return nullptr;
+                }
+                std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+                if (candidates[0].score > 0) { cg_note(get_pos(*asn), "closest matching overload: " + candidates[0].method->print()); }
+                if (candidates.size() <= 5) {
+                    std::string note = "available overloads:";
+                    for (auto& candidate : candidates) { note += "\n  - " + candidate.method->print(); }
+                    cg_note(get_pos(*asn), note);
+                } else {
+                    std::string note = "other overloads:";
+                    size_t shown = 0;
+                    for (auto& candidate : candidates) {
+                        if (shown >= 3) break;
+                        note += "\n  - " + candidate.method->print();
+                        shown++;
+                    }
+                    cg_note(get_pos(*asn), note);
+                }
+            }
+        }
+    }
     if ((*asn)->op_tok.type != TokenType::EQ) {
         if (srcTy != destTy) {
             if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
@@ -3915,141 +3992,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
             }
         }
     }
-    llvm::Value* newVal = rhsVal;
     bool isFloatTy = destTy->isFloatingPointTy();
-    if ((*asn)->op_tok.type == TokenType::EQ) {
-        if (auto structTy = llvm::dyn_cast<llvm::StructType>(destTy)) {
-            if (structTy->hasName()) {
-                std::string className = structTy->getName().str();
-                if (genericiseOrFindClass(className)) {
-                    if (auto* arrLit = std::get_if<ArrayLiteralNode*>(&(*asn)->value)) {
-                        std::string lhsType = getExpressionType((*asn)->target, false);
-                        if (userTypes.count(baseTypeName(lhsType))) {
-                            llvm::Value* len = builder->getInt32((*arrLit)->elements.size());
-                            rhsVal = decayArrayToPointer(rhsVal);
-                            if (rhsVal == nullptr) { return nullptr; }
-                            llvm::Function* opMethod = findMethodOverload(className, "operator[]=", {rhsVal, len});
-                            if (opMethod) {
-                                llvm::Value* lhsAlloc = emitLValue((*asn)->target);
-                                return emitMethodCall(opMethod, lhsAlloc, {rhsVal, len}, "operator[]=");
-                            }
-                            cg_error((*asn)->op_tok.pos, "class " + className + " has no valid matching operator[]=", "QC-S159");
-                            addMethodNotes(className, "operator[]=", {len}, (*asn)->op_tok.pos);
-                            return nullptr;
-                        }
-                    }
-                    std::vector<llvm::Value*> args = {rhsVal};
-                    llvm::Function* opMethod = findMethodOverload(className, "operator=", args);
-                    if (opMethod) {
-                        llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
-                        if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
-                            rhsVal = builder->CreateLoad(expectedRhsTy, rhsVal, "op_rhs_load");
-                        }
-                        std::vector<llvm::Value*> allArgs = {alloc, rhsVal};
-                        llvm::Value* callResult = builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
-                        return callResult;
-                    }
-                }
-                std::string destClassName = structTy->getName().str();
-                std::string srcClassName = getExpressionType((*asn)->value);
-                if (classTypes.count(destClassName) && classTypes.count(srcClassName)) {
-                    auto& srcInfo = userTypes.at(baseTypeName(srcClassName));
-                    if (srcInfo.baseClassName == destClassName) {
-                        builder->CreateStore(newVal, alloc);
-                        auto vtableIt = vtables.find(srcClassName);
-                        if (vtableIt != vtables.end()) {
-                            llvm::Value* vptrField = builder->CreateStructGEP(structTy, alloc, 0, "vptr_fix");
-                            builder->CreateStore(vtableIt->second, vptrField);
-                        }
-                        return newVal;
-                    }
-                }
-            }
-        }
-    } else {
-        if (auto structTy = llvm::dyn_cast<llvm::StructType>(destTy)) {
-            if (structTy->hasName()) {
-                std::string className = structTy->getName().str();
-                if (genericiseOrFindClass(className)) {
-                    std::vector<llvm::Value*> args = {rhsVal};
-                    llvm::Function* opMethod = findMethodOverload(className, getCombinationalOperatorMethodName((*asn)->op_tok.type), args);
-                    if (opMethod) {
-                        llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
-                        if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
-                            rhsVal = builder->CreateLoad(expectedRhsTy, rhsVal, "op_rhs_load");
-                        }
-                        std::vector<llvm::Value*> allArgs = {alloc, rhsVal};
-                        llvm::Value* callResult = builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
-                        return callResult;
-                    }
-                } else if (auto it = userTypes.find(className);
-                           it != userTypes.end() && it->second.kind != UserTypeKind::Concept && it->second.kind != UserTypeKind::Modifier) {
-                    std::string opMethodName = getOperatorMethodName((*asn)->op_tok.type);
-                    if (!opMethodName.empty()) {
-                        auto fit = functions.find(className + "_" + opMethodName);
-                        if (fit != functions.end()) {
-                            llvm::Function* opMethod = fit->second;
-                            std::vector<llvm::Value*> allArgs = {alloc, rhsVal};
-                            return builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
-                        }
-                    }
-                }
-                cg_error(get_pos(*asn), "no valid overload to " + getCombinationalOperatorMethodName((*asn)->op_tok.type) + " found", "QC-O001");
-                struct Candidate {
-                    int score;
-                    ClassMethodInfo* method;
-                };
-                std::vector<Candidate> candidates;
-                for (auto& method : userTypes.at(baseTypeName(baseTypeName(className))).classMethods) {
-                    if (method.is_constructor || (method.name_tok.value != getCombinationalOperatorMethodName((*asn)->op_tok.type))) continue;
-                    int score = 0;
-                    size_t argCount = 1;
-                    size_t paramCount = 1;
-                    if (srcTy == destTy) {
-                        score += 3;
-                    } else if ((srcTy->isIntegerTy() || srcTy->isFloatTy() || srcTy->isDoubleTy()) &&
-                               (destTy->isIntegerTy() || destTy->isFloatTy() || destTy->isDoubleTy())) {
-                        score += 1;
-                    } else if (srcTy->isPointerTy() && destTy->isPointerTy()) {
-                        score += 1;
-                    } else {
-                        score -= 3;
-                    }
-                    candidates.push_back({score, &method});
-                }
-                if (candidates.empty()) {
-                    std::vector<std::pair<int, std::string>> suggestions;
-                    for (auto& method : userTypes[baseTypeName(className)].classMethods) {
-                        int distance = levenshteinDistance(getCombinationalOperatorMethodName((*asn)->op_tok.type), method.name_tok.value);
-                        if (distance <= 2) { suggestions.push_back({distance, method.name_tok.value}); }
-                    }
-                    std::sort(suggestions.begin(), suggestions.end());
-                    if (!suggestions.empty()) {
-                        std::string note = "similar methods:";
-                        for (auto& [distance, name] : suggestions) { note += "\n  - `" + name + "`"; }
-                        cg_note(get_pos(*asn), note);
-                    }
-                    return nullptr;
-                }
-                std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
-                if (candidates[0].score > 0) { cg_note(get_pos(*asn), "closest matching overload: " + candidates[0].method->print()); }
-                if (candidates.size() <= 5) {
-                    std::string note = "available overloads:";
-                    for (auto& candidate : candidates) { note += "\n  - " + candidate.method->print(); }
-                    cg_note(get_pos(*asn), note);
-                } else {
-                    std::string note = "other overloads:";
-                    size_t shown = 0;
-                    for (auto& candidate : candidates) {
-                        if (shown >= 3) break;
-                        note += "\n  - " + candidate.method->print();
-                        shown++;
-                    }
-                    cg_note(get_pos(*asn), note);
-                }
-            }
-        }
-    }
     switch ((*asn)->op_tok.type) {
     case TokenType::EQ: newVal = rhsVal; break;
     case TokenType::PLUS_EQ: newVal = isFloatTy ? builder->CreateFAdd(oldVal, rhsVal, "fadd") : builder->CreateAdd(oldVal, rhsVal, "add"); break;
@@ -4722,7 +4665,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     i++;
                 }
                 llvm::Function* ctor = findMethodOverload(resolvedName, ctorName, ctorArgs);
-                if (!ctor) {
+                if (!ctor || !ctorInfo) {
                     cg_error((*varAccess)->var_name_tok.pos, "no matching constructor for " + resolvedName, "QC-S171");
                     addConstructorNotes(resolvedName, ctorArgs, get_pos(*varAccess));
                     return nullptr;
@@ -4734,7 +4677,15 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     ctorArgs.resize(fixedCount);
                     ctorArgs.push_back(packVariadicArgs(varVals));
                 }
-                std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, temp, ctorArgs);
+                std::vector<std::string> paramTypes;
+                if (ctorInfo) {
+                    for (const auto& param : ctorInfo->params) {
+                        if (param.type.value == "...") break;
+                        paramTypes.push_back(resolveTypeName(param.type.value, false));
+                    }
+                }
+                if (isCtorVariadic && arg_types.size() > paramTypes.size()) { arg_types.resize(paramTypes.size()); }
+                std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, temp, ctorArgs, paramTypes, arg_types);
                 builder->CreateCall(ctor, allArgs);
                 auto vtableIt = vtables.find(resolvedName);
                 if (vtableIt != vtables.end()) {
@@ -5778,8 +5729,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
     for (auto& node : call.arg_nodes) {
         if (idx_p >= paramTypeStrings.size()) break;
         std::string s = getExpressionType(node);
-        if (!s.starts_with("void") && !paramTypeStrings[idx_p].starts_with("void") &&
-            getIndirectionLevel(s) != getIndirectionLevel(paramTypeStrings[idx_p])) {
+        if (paramTypeStrings[idx_p] != "..." && !s.starts_with("void") && !paramTypeStrings[idx_p].starts_with("void") && s != "@nullptr" &&
+            !s.starts_with("@") && getIndirectionLevel(s) != getIndirectionLevel(paramTypeStrings[idx_p])) {
             cg_error(get_pos(&call), "mismatching levels of pointer indirection on argument and function declaration", "QC-PTRL");
             cg_error(get_pos(&call), s + " vs " + paramTypeStrings[idx_p]);
             return nullptr;
@@ -5791,6 +5742,10 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
 
         } else {
             size_t num_fixed_args = paramTypeStrings.size() - 1;
+            if (args.size() < num_fixed_args) {
+                cg_error(get_pos(&call), "too few arguments to function.");
+                return nullptr;
+            }
             std::vector<llvm::Value*> var_vals(args.begin() + num_fixed_args, args.end());
             args.resize(num_fixed_args);
             llvm::Value* args_cnt = builder->getInt32(var_vals.size());
@@ -6434,7 +6389,9 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
             llvm::Value* vptr = builder->CreateLoad(builder->getPtrTy(), vptrField, "vptr");
             llvm::Value* fnPtrAddr = builder->CreateGEP(builder->getPtrTy(), vptr, builder->getInt32(slotIndex), "vtable_slot");
             llvm::Value* fnPtr = builder->CreateLoad(builder->getPtrTy(), fnPtrAddr, "fn_ptr");
-            std::vector<llvm::Value*> allArgs = reconcileArgs(method, thisPtr, args);
+            std::vector<std::string> out;
+            for (const auto& n : (*call)->args) out.push_back(resolveTypeName(getExpressionType(n, false), false));
+            std::vector<llvm::Value*> allArgs = reconcileArgs(method, thisPtr, args, {}, out);
             return builder->CreateCall(method->getFunctionType(), fnPtr, allArgs);
         }
     }
@@ -6487,7 +6444,8 @@ llvm::Value* LLVMCompiler::emitFieldAssign(FieldAssignNode* const* fieldAssign) 
     if (!fieldPtr) return nullptr;
     llvm::Type* destTy = llvmTypeFor(fieldTypeStr);
     llvm::Value* old = valueVal;
-    valueVal = castValue(valueVal, destTy, "", "", get_pos((*fieldAssign)));
+    valueVal = castValue(valueVal, destTy, resolveTypeName(fieldTypeStr, false),
+                         resolveTypeName(getExpressionType((*fieldAssign)->value, false), false), get_pos((*fieldAssign)));
     builder->CreateStore(valueVal ? valueVal : old, fieldPtr);
     return valueVal;
 }
@@ -6963,7 +6921,9 @@ void LLVMCompiler::emitMultiRet(MultiReturnNode* mret) {
 
                     if (ctor) {
                         llvm::AllocaInst* retVal = createEntryAlloca("mret_val_" + std::to_string(i), classTy);
-                        std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, retVal, ctorArgs);
+                        std::vector<std::string> out;
+                        for (const auto& n : (*call)->arg_nodes) out.push_back(resolveTypeName(getExpressionType(n, false), false));
+                        std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, retVal, ctorArgs, {}, out);
                         builder->CreateCall(ctor, allArgs);
                         val = builder->CreateLoad(classTy, retVal);
                     }
@@ -7030,7 +6990,9 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
 
                 if (ctor) {
                     llvm::AllocaInst* retVal = createEntryAlloca("ret_val", classTy);
-                    std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, retVal, ctorArgs);
+                    std::vector<std::string> out;
+                    for (const auto& n : (*call)->arg_nodes) out.push_back(resolveTypeName(getExpressionType(n, false), false));
+                    std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, retVal, ctorArgs, {}, out);
                     builder->CreateCall(ctor, allArgs);
                     llvm::Value* result = llvm::ConstantAggregateZero::get(classTy);
                     for (unsigned i = 0; i < classTy->getNumElements(); i++) {
@@ -7091,44 +7053,12 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
             return;
         }
     }
-    if (isEnumType(srcTy) && destTy->isIntegerTy()) {
-        v = builder->CreateExtractValue(v, {0});
-        srcTy = v->getType();
-    }
-    if (srcTy->isIntegerTy() && isEnumType(destTy)) {
-        llvm::Value* structVal = llvm::ConstantAggregateZero::get(llvm::cast<llvm::StructType>(destTy));
-        v = builder->CreateInsertValue(structVal, v, {0});
-    }
-    if (srcTy->isIntegerTy() && destTy->isIntegerTy()) {
-        unsigned srcBits = srcTy->getIntegerBitWidth();
-        unsigned dstBits = destTy->getIntegerBitWidth();
-        if (srcBits < dstBits) {
-            warn("implicit-extend", get_pos(ret), "implicit extension in return", "QC-W012");
-            v = is_unsigned_type(getExpressionType(ret->value)) ? builder->CreateZExt(v, destTy, "arg_zext") : builder->CreateSExt(v, destTy, "arg_sext");
-        } else if (srcBits > dstBits) {
-            v = builder->CreateTrunc(v, destTy, "arg_trunc");
-            warn("truncation", get_pos(ret), "implicit truncation in return", "QC-W011");
-        }
-    }
-    if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
-        warn("implicit-extend", get_pos(ret), "implicit extension in return", "QC-W012");
-        v = builder->CreateFPExt(v, destTy, "arg_fpext");
-    }
-    if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
-        warn("truncation", get_pos(ret), "implicit truncation in return", "QC-W011");
-        v = builder->CreateFPTrunc(v, destTy, "arg_fptrunc");
-    }
-    if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
-        warn("implicit-int-float", get_pos(ret), "implicit cast between integer and decimal type in return", "QC-W013");
-        v = is_unsigned_type(getExpressionType(ret->value)) ? builder->CreateUIToFP(v, destTy, "arg_uitofp") : builder->CreateSIToFP(v, destTy, "arg_sitofp");
-    }
-    if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
-        warn("implicit-int-float", get_pos(ret), "implicit cast between integer and decimal type in return", "QC-W013");
-        v = is_unsigned_type(getExpressionType(ret->value)) ? builder->CreateFPToUI(v, destTy, "arg_fptoui") :builder->CreateFPToSI(v, destTy, "arg_fptosi");
-    }
     if (destTy != v->getType()) {
-        cg_error(get_pos(ret), "cannot implicitly cast this type to function return type");
-        return;
+        v = castValue(v, destTy, resolveTypeName(get_return_type(), false), resolveTypeName(getExpressionType(ret->value, false), false));
+        if (!v) {
+            cg_error(get_pos(ret), "cannot implicitly cast this type to function return type");
+            return;
+        }
     }
     builder->CreateRet(v);
     return;
@@ -8297,7 +8227,7 @@ llvm::Value* LLVMCompiler::emitMatch(MatchNode* match_node) {
         }
         llvm::Value* val = nullptr;
         emitStmt(match_node->sections[i].body, &val);
-        if (val) {
+        if (val && currentMergeValue) {
             if (val->getType() != currentMergeValue->getType()) { val = castValue(val, currentMergeValue->getType()); }
             if (val->getType() != currentMergeValue->getType()) {
                 cg_error(get_pos(match_node), "match value type must be the same as match returning type", "QC-RLP2");

@@ -4,7 +4,7 @@ namespace Exported {
 type Error = double | int;
 struct Err {
     int ok;
-    string msg;
+    char *msg;
 }
 type Error2 = float | int | Err;
 Err custom_error() {

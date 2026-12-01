@@ -2,9 +2,9 @@ name: Build Quartic C
 
 on:
   push:
-    branches: [ master ]
+    branches: [master]
     paths:
-      - 'version.txt'
+      - "version.txt"
 
 jobs:
   tag:
@@ -39,130 +39,186 @@ jobs:
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
           git tag ${{ steps.get_version.outputs.version }}
-          git push origin ${{ steps.get_version.outputs.version }}  
-#  upload-extras:
-#    needs: [tag]
-#    if: needs.tag.outputs.exists != 'true'
-#    runs-on: ubuntu-latest
-#    steps:
-#      - uses: actions/checkout@v4
-#      - name: Upload stdlib
-#        uses: actions/upload-artifact@v4
-#        with:
-#          name: stdlib.qc
-#          path: stdlib.qc
-#      - name: Upload syntax
-#        uses: actions/upload-artifact@v4
-#        with:
-#          name: syntax.qc
-#          path: syntax.qc
-#      - name: Upload test
-#        uses: actions/upload-artifact@v4
-#       with:
-#          name: test.qc
-#          path: test.qc
-#  build-wasm:
-#    runs-on: ubuntu-latest
-#    steps:
-#      - uses: actions/checkout@v4
-#      - name: Setup Emscripten
-#        uses: mymindstorm/setup-emsdk@v13
-#        with:
-#          version: 'latest'
-#      - name: Install dependencies
-#        run: |
-#            sudo apt update
-#            sudo apt install -y \
-#              cmake ninja-build git \
-#              zlib1g-dev libclang-23-dev libxml2-dev libedit-dev libzstd-dev
-#      - name: Restore LLVM cache
-#        id: cache-llvm
-#        uses: actions/cache/restore@v4
-#        with:
-#          path: llvm-install
-#          key: llvm-wasm-${{ runner.os }}-21
-#      - name: Build LLVM To WASM
-#        if: steps.cache-llvm.outputs.cache-hit != 'true'
-#        run: |
-#          git clone --depth 1 https://github.com/llvm/llvm-project.git
-#          cd llvm-project
-#          emcmake cmake -S llvm -B build -G Ninja \
-#            -DCMAKE_BUILD_TYPE=Release \
-#           -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/llvm-install \
-#            -DLLVM_TARGETS_TO_BUILD="WebAssembly" \
-#            -DLLVM_ENABLE_PROJECTS="" \
-#            -DLLVM_INCLUDE_TESTS=OFF \
-#          -DLLVM_INCLUDE_EXAMPLES=OFF \
-#          -DLLVM_INCLUDE_BENCHMARKS=OFF \
-#          -DLLVM_ENABLE_ZLIB=OFF \
-#          -DLLVM_ENABLE_TERMINFO=OFF \
-#          -DLLVM_ENABLE_LIBXML2=OFF \
-#          -DLLVM_ENABLE_LIBEDIT=OFF \
-#          -DLLVM_ENABLE_FFI=OFF \
-#          -DLLVM_ENABLE_ZSTD=OFF
-#          ninja -C build -j$(nproc)
-#          ninja -C build install
-#      - name: Save LLVM cache
-##       if: steps.cache-llvm.outputs.cache-hit != 'true' && success()
-#       uses: actions/cache/save@v4
-#       with:
-#         path: llvm-install
-#         key: llvm-wasm-${{ runner.os }}-21
-#     - name: Build QuarticC
-#       run: |
-#         mkdir -p build
-#         cd build
-#         em++ -c ../runtime.cpp -o ./runtime.o
-#         emcmake cmake .. \
-#           -DCMAKE_BUILD_TYPE=Release \
-#           -DLLVM_DIR=$GITHUB_WORKSPACE/llvm-install/lib/cmake/llvm \
-#           -DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/llvm-install \
-#           -DCXX_RUNTIME=ON
-#         emmake make -j$(nproc) VERBOSE=1
-#     - name: Upload WASM build
-#       uses: actions/upload-artifact@v4
-#       with:
-#         name: qc-wasm
-#         path: |
-#           build/qc.js
-#           build/qc.wasm
-#           build/qc.data
-#           build/runtime.o
-# deploy-to-website:  
-#   needs: [build-wasm]
-#   runs-on: ubuntu-latest
-#   if: github.ref == 'refs/heads/master'
-#   steps:
-#     - name: Checkout website repo
-#       uses: actions/checkout@v4
-#       with:
-#         repository: Youg-Otricked/learnhardcode
-#         token: ${{ secrets.PAT_TOKEN }}
-#         path: website
-#     
-#     - name: Download WASM artifacts
-#       uses: actions/download-artifact@v4
-#       with:
-#         name: qc-wasm
-#         path: ./wasm-files
-#     
-#     - name: Copy WASM files to website repo
-#       run: |
-#         cp wasm-files/qc.js website/QuarticC/
-#         cp wasm-files/qc.wasm website/QuarticC/
-#         cp wasm-files/qc.data website/QuarticC/
-#         cp wasm-files/runtime.o website/QuarticC/       
-#     - name: Commit and push to website repo
-#       run: |
-#         cd website
-#         git config user.name "GitHub Actions"
-#         git config user.email "actions@github.com"
-#         git add QuarticC/qc.js QuarticC/qc.wasm QuarticC/qc.data QuarticC/runtime.o
-#         git commit -m "Update Quartic C compiler [automated]" || echo "No changes to commit"
-#         git push
-#
+          git push origin ${{ steps.get_version.outputs.version }}
+  #  upload-extras:
+  #    needs: [tag]
+  #    if: needs.tag.outputs.exists != 'true'
+  #    runs-on: ubuntu-latest
+  #    steps:
+  #      - uses: actions/checkout@v4
+  #      - name: Upload stdlib
+  #        uses: actions/upload-artifact@v4
+  #        with:
+  #          name: stdlib.qc
+  #          path: stdlib.qc
+  #      - name: Upload syntax
+  #        uses: actions/upload-artifact@v4
+  #        with:
+  #          name: syntax.qc
+  #          path: syntax.qc
+  #      - name: Upload test
+  #        uses: actions/upload-artifact@v4
+  #       with:
+  #          name: test.qc
+  #          path: test.qc
+  build-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v13
+        with:
+          version: "latest"
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y cmake ninja-build git curl lsb-release wget software-properties-common gnupg
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23
+          sudo apt install -y clang-23 lld-23 llvm-23-dev libclang-23-dev
+      - name: Restore LLVM cache
+        id: cache-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: llvm-install
+          key: llvm-23-wasm-${{ runner.os }}-v2
+      - name: Build LLVM + LLD to WASM
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch release/23.x https://github.com/llvm/llvm-project.git
+          cd llvm-project
+          cmake -S llvm -B build-native -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-23 \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DLLVM_TARGETS_TO_BUILD="X86" \
+            -DLLVM_ENABLE_PROJECTS="clang"
+          ninja -C build-native llvm-tblgen llvm-min-tblgen clang-tblgen
+          git clone --depth 1 --branch release/23.x https://github.com/llvm/llvm-project.git
+          cd llvm-project
+          cmake -S llvm -B build-native -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-23 \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DLLVM_TARGETS_TO_BUILD="X86" \
+            -DLLVM_ENABLE_PROJECTS="clang"
+          ninja -C build-native llvm-tblgen llvm-min-tblgen clang-tblgen
+          emcmake cmake -S llvm -B build-wasm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/llvm-install \
+            -DLLVM_NATIVE_TOOL_DIR=$GITHUB_WORKSPACE/llvm-project/build-native/bin \
+            -DLLVM_TARGETS_TO_BUILD="X86" \
+            -DLLVM_ENABLE_PROJECTS="clang;lld" \
+            -DLLVM_ENABLE_EH=ON \
+            -DLLVM_ENABLE_RTTI=ON \
+            -DLLVM_BUILD_TOOLS=OFF \
+            -DCLANG_BUILD_TOOLS=OFF \
+            -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+            -DCLANG_ENABLE_ARCMT=OFF \
+            -DLLVM_INCLUDE_TESTS=OFF \
+            -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_INCLUDE_BENCHMARKS=OFF \
+            -DLLVM_ENABLE_ZLIB=OFF \
+            -DLLVM_ENABLE_TERMINFO=OFF \
+            -DLLVM_ENABLE_LIBXML2=OFF \
+            -DLLVM_ENABLE_LIBEDIT=OFF \
+            -DLLVM_ENABLE_FFI=OFF \
+            -DLLVM_ENABLE_ZSTD=OFF \
+            -DLLVM_ENABLE_THREADS=OFF \
+            -DLLVM_PARALLEL_LINK_JOBS=1 \
+            -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-unknown-linux-musl \
+            -DLLVM_ENABLE_PLUGINS=OFF \
+            -DLLVM_ENABLE_BACKTRACES=OFF \
+            -DLLVM_ENABLE_CRASH_OVERRIDES=OFF \
+            -DCLANG_ENABLE_OBJC_REWRITER=OFF \
+            -DCMAKE_CXX_FLAGS="-Oz" \
+            -DCMAKE_C_FLAGS="-Oz"
+          ninja -C build-wasm -j$(nproc)
+          ninja -C build-wasm install
+      - name: Save LLVM cache
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: llvm-install
+          key: llvm-23-wasm-${{ runner.os }}-v2
+      - name: Restore sysroot cache
+        id: cache-sysroot
+        uses: actions/cache/restore@v4
+        with:
+          path: wasm_bundle/sysroot
+          key: sysroot-musl1.2.5-rt23-${{ runner.os }}-v1
+      - name: Build compiler-rt builtins
+        if: steps.cache-sysroot.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch release/23.x \
+            https://github.com/llvm/llvm-project.git rt-src
+          git -C rt-src sparse-checkout set compiler-rt cmake llvm/cmake
+          cmake -S rt-src/compiler-rt/lib/builtins -B build-rt -G Ninja \
+            -DCMAKE_C_COMPILER=/usr/bin/clang-23 \
+            -DCMAKE_ASM_COMPILER=/usr/bin/clang-23 \
+            -DCMAKE_AR=/usr/bin/llvm-ar-23 \
+            -DCMAKE_RANLIB=/usr/bin/llvm-ranlib-23 \
+            -DCMAKE_C_COMPILER_TARGET=x86_64-unknown-linux-musl \
+            -DCMAKE_ASM_COMPILER_TARGET=x86_64-unknown-linux-musl \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+            -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/wasm_bundle/sysroot
+          ninja -C build-rt install
+      - name: Build musl
+        if: steps.cache-sysroot.outputs.cache-hit != 'true'
+        run: |
+          curl -LO https://musl.libc.org/releases/musl-1.2.5.tar.gz
+          tar xf musl-1.2.5.tar.gz
+          cd musl-1.2.5
+          CC="/usr/bin/clang-23 --target=x86_64-unknown-linux-musl" \
+          AR=/usr/bin/llvm-ar-23 RANLIB=/usr/bin/llvm-ranlib-23 \
+          ./configure --prefix=$GITHUB_WORKSPACE/wasm_bundle/sysroot --disable-shared
+          make -j$(nproc)
+          make install
+      - name: Save sysroot cache
+        if: steps.cache-sysroot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: wasm_bundle/sysroot
+          key: sysroot-musl1.2.5-rt23-${{ runner.os }}-v1
+      - name: Build Native & Compile libstdqc.a
+        run: |
+          cmake -S . -B build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-23 \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm
+          ninja -C build-host qc
+          mkdir -p wasm_bundle/stdlib wasm_bundle/sysroot/lib
+          cp -r std/* wasm_bundle/stdlib/
+          ./build-host/qc -oo --target x86_64-unknown-linux-musl -O2 std/stdlib.qc -o stdlib.o
+          llvm-ar-23 rcs wasm_bundle/sysroot/lib/libstdqc.a stdlib.o
+      - name: Build QuarticC WASM
+        run: |
+          mkdir -p build
+          cd build
+          em++ -c ../runtime.cpp -o ./runtime.o
+          emcmake cmake .. -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR=$GITHUB_WORKSPACE/llvm-install/lib/cmake/llvm \
+            -DClang_DIR=$GITHUB_WORKSPACE/llvm-install/lib/cmake/clang \
+            -DLLD_DIR=$GITHUB_WORKSPACE/llvm-install/lib/cmake/lld \
+            -DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/llvm-install \
+            -DCXX_RUNTIME=ON
+          ninja -j$(nproc)
+      - name: Upload WASM build
+        uses: actions/upload-artifact@v4
+        with:
+          name: qc-wasm
+          path: |
+            build/qc.js
+            build/qc.wasm
+            build/qc.data
+            build/runtime.o
   release:
-    needs: [tag, upload-extras]
+    needs: [tag, build-wasm]
     if: always() && needs.tag.outputs.exists != 'true' && needs.tag.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -170,12 +226,10 @@ jobs:
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4
-      
+
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
           tag_name: ${{ needs.tag.outputs.version }}
-#          files: |
-#            qc-linux/qc-linux
-#            qc-macos/qc-macos
-#            stdlib.qc/stdlib.qc
+          files: |
+            qc-wasm/**

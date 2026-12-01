@@ -13,6 +13,9 @@ if(APPLE OR EMSCRIPTEN)
     set(CMAKE_CXX_STANDARD 20)
 endif()
 find_package(LLVM REQUIRED CONFIG)
+if(EMSCRIPTEN)
+  find_package(LLD REQUIRED CONFIG)
+endif()
 find_package(Clang REQUIRED CONFIG
     PATHS "${LLVM_CMAKE_DIR}/../clang" "${LLVM_INSTALL_PREFIX}/lib/cmake/clang"
     NO_DEFAULT_PATH
@@ -130,7 +133,7 @@ if(ENABLE_LLVM)
     set(QC_INC_STAGE "${CMAKE_BINARY_DIR}/llvm-inc")
     file(REMOVE_RECURSE "${QC_INC_STAGE}")
     file(MAKE_DIRECTORY "${QC_INC_STAGE}")
-    foreach(_sub llvm llvm-c clang clang-c)
+    foreach(_sub llvm llvm-c clang clang-c lld)
         if(EXISTS "${QC_INC_ROOT}/${_sub}")
             file(CREATE_LINK "${QC_INC_ROOT}/${_sub}" "${QC_INC_STAGE}/${_sub}" SYMBOLIC)
         endif()
@@ -142,47 +145,57 @@ if(ENABLE_LLVM)
     endif()
     message(STATUS "LLVM headers: ${QC_INC_ROOT} (${QC_HDR_VER})")
     target_compile_options(qc BEFORE PRIVATE "SHELL:-isystem ${QC_INC_STAGE}")
-    set(_llvm_lib_hint "${CUSTOM_LLVM_LIB}")
-    if(NOT _llvm_lib_hint)
-        set(_llvm_lib_hint "${LLVM_LIBRARY_DIRS}")
-    endif()
-    find_library(LLVM_LIB  NAMES LLVM LLVM-${LLVM_VERSION_MAJOR} PATHS "${_llvm_lib_hint}" NO_DEFAULT_PATH REQUIRED)
-    find_library(CLANG_LIB NAMES clang clang-${LLVM_VERSION_MAJOR} PATHS "${_llvm_lib_hint}" NO_DEFAULT_PATH REQUIRED)
-    message(STATUS "LLVM lib:  ${LLVM_LIB}")
-    message(STATUS "Clang lib: ${CLANG_LIB}")
-    target_link_libraries(qc PRIVATE ${LLVM_LIB} ${CLANG_LIB} ${LLVM_SYSTEM_LIBS})
-    target_link_options(qc PRIVATE "LINKER:-rpath,${_llvm_lib_hint}")
-    if(NOT APPLE)
-        target_link_options(qc PRIVATE "LINKER:--disable-new-dtags")
+    if(EMSCRIPTEN)
+        llvm_map_components_to_libnames(LLVM_LIBS
+            core support passes irreader bitwriter target mcparser option
+            X86CodeGen X86AsmParser X86Desc X86Info
+        )
+        target_link_libraries(qc PRIVATE
+            ${LLVM_LIBS}
+            clangDriver clangBasic clangFrontend clangSerialization clangSema clangAST clangLex clangParse clangEdit clangAnalysis
+            lldELF lldCommon
+            ${LLVM_SYSTEM_LIBS}
+        )
+    else()
+        set(_llvm_lib_hint "${CUSTOM_LLVM_LIB}")
+        if(NOT _llvm_lib_hint)
+            set(_llvm_lib_hint "${LLVM_LIBRARY_DIRS}")
+        endif()
+        find_library(LLVM_LIB  NAMES LLVM LLVM-${LLVM_VERSION_MAJOR} PATHS "${_llvm_lib_hint}" NO_DEFAULT_PATH REQUIRED)
+        find_library(CLANG_LIB NAMES clang clang-${LLVM_VERSION_MAJOR} PATHS "${_llvm_lib_hint}" NO_DEFAULT_PATH REQUIRED)
+        message(STATUS "LLVM lib:  ${LLVM_LIB}")
+        message(STATUS "Clang lib: ${CLANG_LIB}")
+        target_link_libraries(qc PRIVATE ${LLVM_LIB} ${CLANG_LIB} ${LLVM_SYSTEM_LIBS})
+        target_link_options(qc PRIVATE "LINKER:-rpath,${_llvm_lib_hint}")
+        if(NOT APPLE)
+            target_link_options(qc PRIVATE "LINKER:--disable-new-dtags")
+        endif()
     endif()
 endif()
 target_include_directories(qc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(EMSCRIPTEN)
-    message(STATUS "Detected Emscripten environment - Applying WASM configuration")
     add_definitions(-D__EMSCRIPTEN__)
     add_definitions(-D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
-    if(NOT LLVM_WASM_PATH)
-        set(LLVM_WASM_PATH "/usr/lib/llvm-21")
-    endif()
-    include_directories("${LLVM_WASM_PATH}/include")
     set_target_properties(qc PROPERTIES
         OUTPUT_NAME "qc"
         SUFFIX ".js"
-        LINK_FLAGS "\
-            -s WASM=1 \
-            -s FORCE_FILESYSTEM=1 \
-            -s EXPORTED_FUNCTIONS='[\"_run_quantumc_code\"]' \
-            -s EXPORTED_RUNTIME_METHODS='[\"ccall\",\"cwrap\",\"FS\"]' \
-            -s ALLOW_MEMORY_GROWTH=1 \
-            --preload-file ${CMAKE_SOURCE_DIR}/stdlib.qc@/stdlib.qc \
-            -s STACK_SIZE=134217728 \
-            -s MODULARIZE=1 \
-            -s EXPORT_NAME=\"QuarticC\" \
-            -s TOTAL_MEMORY=805306368 \
-            -s ASSERTIONS=1 \
-            -s DEFAULT_LIBRARY_FUNCS_TO_INCLUDE='[\"$stackSave\",\"$stackRestore\",\"$stackAlloc\"]'\
-            -Oz \
-            -s NO_DISABLE_EXCEPTION_CATCHING"
+    )
+    target_link_options(qc PRIVATE
+        "-sWASM=1"
+        "-sFORCE_FILESYSTEM=1"
+        "-sEXPORTED_FUNCTIONS=['_run_quantumc_code','_get_wasm_size','_get_wasm_ptr','_malloc','_free']"
+        "-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','FS']"
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-sSTACK_SIZE=134217728"
+        "-sMODULARIZE=1"
+        "-sEXPORT_NAME=QuarticC"
+        "-sINITIAL_MEMORY=805306368"
+        "-sASSERTIONS=1"
+        "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=['$stackSave','$stackRestore','$stackAlloc']"
+        "-Oz"
+        "-sNO_DISABLE_EXCEPTION_CATCHING"
+        "--preload-file=${CMAKE_SOURCE_DIR}/wasm_bundle/stdlib@/stdlib"
+        "--preload-file=${CMAKE_SOURCE_DIR}/wasm_bundle/sysroot@/sysroot"
     )
 endif()
 if(NOT EMSCRIPTEN)

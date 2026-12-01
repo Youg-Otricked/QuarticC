@@ -24,6 +24,10 @@ int main() {
         IO::qout("FAIL: ternary casting\n");
         return 4;
     }
+    if ((~0a) / 2 != 9223372036854775807a) {
+        IO::qout("FAIL: division #2");
+        return 5;
+    }
     IO::qout("All signed/unsigned checks passed!\n");
     return 0;
 }
