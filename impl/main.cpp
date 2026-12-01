@@ -25,6 +25,30 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
+#ifdef __EMSCRIPTEN__
+#include <filesystem>
+#include <lld/Common/Driver.h>
+static std::string find_in_sysroot(const std::string& root, std::initializer_list<const char*> names) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return "";
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec)) continue;
+        std::string name = it->path().filename().string();
+        for (const char* n : names)
+            if (name == n) return it->path().string();
+    }
+    return "";
+}
+LLD_HAS_DRIVER(elf)
+int link_in_process(const std::vector<std::string>& args_str) {
+    std::vector<const char*> args;
+    for (const auto& s : args_str) args.push_back(s.c_str());
+    lld::Result r = lld::lldMain(args, llvm::outs(), llvm::errs(), {{lld::Gnu, &lld::elf::link}});
+    return r.retCode;
+}
+#endif
 namespace run {
 std::string collapse_inline_brackets(const std::string& s) {
     std::string out;
@@ -346,30 +370,6 @@ int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, s
     return 0;
 #endif
 }
-#ifdef __EMSCRIPTEN__
-#include <filesystem>
-#include <lld/Common/Driver.h>
-static std::string find_in_sysroot(const std::string& root, std::initializer_list<const char*> names) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return "";
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
-        if (ec) break;
-        if (!it->is_regular_file(ec)) continue;
-        std::string name = it->path().filename().string();
-        for (const char* n : names)
-            if (name == n) return it->path().string();
-    }
-    return "";
-}
-LLD_HAS_DRIVER(elf)
-int link_in_process(const std::vector<std::string>& args_str) {
-    std::vector<const char*> args;
-    for (const auto& s : args_str) args.push_back(s.c_str());
-    lld::Result r = lld::lldMain(args, llvm::outs(), llvm::errs(), {{lld::Gnu, &lld::elf::link}});
-    return r.retCode;
-}
-#endif
 Mer run(std::string file, std::string text, RunConfig config = {}) {
     include_paths = config.include_dirs;
 #ifndef __EMSCRIPTEN__
