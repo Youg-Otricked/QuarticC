@@ -372,6 +372,7 @@ int link_in_process(const std::vector<std::string>& args_str) {
 #endif
 Mer run(std::string file, std::string text, RunConfig config = {}) {
     include_paths = config.include_dirs;
+#ifndef __EMSCRIPTEN__
     if (config.translate_c) {
         TranslateCtx context{.header = file, .args = config.c_args};
         Translator translator(&context);
@@ -394,6 +395,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
         return Mer{Aer{nullptr, nullptr}, Ler{std::vector<Token>(), nullptr},
                    "Translated " + file + " to " + (config.output_file == "a.out" ? "stdout" : config.output_file) + "."};
     }
+#endif
     // Check for inline directives
     auto base_defs = config.definitions;
     aliases = config.aliases;

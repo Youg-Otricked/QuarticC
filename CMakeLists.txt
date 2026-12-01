@@ -16,10 +16,12 @@ find_package(LLVM REQUIRED CONFIG)
 if(EMSCRIPTEN)
   find_package(LLD REQUIRED CONFIG)
 endif()
-find_package(Clang REQUIRED CONFIG
-    PATHS "${LLVM_CMAKE_DIR}/../clang" "${LLVM_INSTALL_PREFIX}/lib/cmake/clang"
-    NO_DEFAULT_PATH
-)
+if(NOT EMSCRIPTEN)
+    find_package(Clang REQUIRED CONFIG
+        PATHS "${LLVM_CMAKE_DIR}/../clang" "${LLVM_INSTALL_PREFIX}/lib/cmake/clang"
+        NO_DEFAULT_PATH
+    )
+endif()
 if(LLVM_VERSION_MAJOR LESS 21)
     message(FATAL_ERROR "LLVM 21+ required, found ${LLVM_VERSION_MAJOR}")
 endif()

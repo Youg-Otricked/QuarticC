@@ -367,7 +367,11 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
             i++;
             continue;
         }
-        if (!in_string && inside_comment(cm, i)) { result += c; i++; continue; }
+        if (!in_string && inside_comment(cm, i)) {
+            result += c;
+            i++;
+            continue;
+        }
         if (!in_string && (std::isalpha((unsigned char)c) || c == '_')) {
             size_t start = i;
             while (i < source.size() && (std::isalnum((unsigned char)source[i]) || source[i] == '_')) { i++; }
@@ -526,9 +530,7 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
             std::string full_path;
             auto slash = path.find('/');
             std::string alias = path.substr(0, slash);
-            if (path.starts_with("std/")) {
-                uses_std = true;
-            }
+            if (path.starts_with("std/")) { uses_std = true; }
             if (aliases.count(path)) {
                 full_path = resolve_path(current_file, aliases[path]);
             } else if (dir_aliases.count(alias)) {
@@ -642,6 +644,7 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
     std::unordered_set<std::string> emitted, skipped;
     std::vector<std::string> translated;
     translated.reserve(to_c_include.size());
+#ifndef __EMSCRIPTEN__
     for (std::string& c_header : to_c_include) {
         TranslateCtx context{.header = c_header, .args = c_args};
         context.emitted = &emitted;
@@ -655,6 +658,7 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
         }
         translated.push_back(std::move(translator.result_file));
     }
+#endif
     std::string output;
     for (const auto& s : translated) output += s;
     output += result2;
