@@ -577,13 +577,13 @@ const char* run_quantumc_code(const char* code) {
     cfg.stdlib_type = run::StdlibType::Static;
     cfg.library_search_paths = {"/sysroot/lib"};
     setenv("QC_STDLIB", "/stdlib", 1);
-    setenv("QC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1)
+    setenv("QC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1);
     setenv("QC_STATIC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1);
     auto result = run::run("<wasm>", code, cfg);
     std::cout.rdbuf(old);
     output = buffer.str();
     if (!result.res.empty()) {
-        output += "\n" + result.message;
+        output += "\n" + result.res;
     }
     std::ifstream elf_file("/tmp/a.out", std::ios::binary | std::ios::ate);
     if (elf_file.is_open()) {
