@@ -154,7 +154,6 @@ if(ENABLE_LLVM)
         )
         target_link_libraries(qc PRIVATE
             ${LLVM_LIBS}
-            clangDriver clangBasic clangFrontend clangSerialization clangSema clangAST clangLex clangParse clangEdit clangAnalysis
             lldELF lldCommon
             ${LLVM_SYSTEM_LIBS}
         )
