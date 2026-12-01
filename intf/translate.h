@@ -1,3 +1,4 @@
+#ifndef __EMSCRIPTEN__
 #ifndef TRANSLATE_H
 #define TRANSLATE_H
 #include "errors.h"
@@ -68,4 +69,5 @@ class Translator {
     bool mark_type_emitted(const std::string& name) { return emitted_types.insert(name).second; }
 };
 
+#endif
 #endif

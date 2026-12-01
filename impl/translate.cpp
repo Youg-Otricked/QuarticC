@@ -1,3 +1,4 @@
+#ifndef __EMSCRIPTEN__
 #include "translate.h"
 #include "compiler.h"
 #include "lexer.h"
@@ -1070,3 +1071,4 @@ std::string Translator::translateType(CXType t) {
     }
     return "unknown";
 }
+#endif
