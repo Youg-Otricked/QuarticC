@@ -23,9 +23,13 @@
 const std::string ver = "x1.5.4";
 #include <random>
 bool slow = false;
+std::string* out = nullptr;
 void slow_print(const std::string& text, const std::string& color = "\033[0m", int min_delay_ms = 100, int max_delay_ms = 450) {
     if (!slow) {
-        std::cout << color << text << RESET;
+        if (out)
+            *out += color + text + RESET;
+        else
+            std::cout << color << text << RESET;
     } else {
         static std::mt19937 rng(std::random_device{}());
         std::uniform_int_distribution<int> chunk_size_dist(1, 5);
@@ -328,7 +332,8 @@ Examples:
         } else {
             if (arg.ends_with(".o")) {
                 config.link_o_files.push_back(arg);
-            } else filename = arg;
+            } else
+                filename = arg;
         }
     }
 
@@ -547,11 +552,11 @@ Examples:
     return 0;
 }
 #ifdef __EMSCRIPTEN__
+#include <cstdlib>
 #include <emscripten/emscripten.h>
 #include <fstream>
 #include <sstream>
 #include <vector>
-#include <cstdlib>
 static std::vector<char> binary_buffer;
 extern "C" {
 EMSCRIPTEN_KEEPALIVE
@@ -567,8 +572,12 @@ const char* run_quantumc_code(const char* code) {
     static std::string output;
     output.clear();
     binary_buffer.clear();
+    std::remove("/tmp/a.out");
     std::stringstream buffer;
-    std::streambuf* old = std::cout.rdbuf(buffer.rdbuf());
+    struct CoutGuard {
+        std::streambuf* old;
+        ~CoutGuard() { std::cout.rdbuf(old); }
+    } guard{std::cout.rdbuf(buffer.rdbuf())};
     run::RunConfig cfg;
     cfg.compile_mode = true;
     cfg.interpret_mode = false;
@@ -579,23 +588,63 @@ const char* run_quantumc_code(const char* code) {
     setenv("QC_STDLIB", "/stdlib", 1);
     setenv("QC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1);
     setenv("QC_STATIC_STDLIB_LIBRARY", "/sysroot/lib/libstdqc.a", 1);
-    auto result = run::run("<wasm>", code, cfg);
-    std::cout.rdbuf(old);
-    output = buffer.str();
-    if (!result.res.empty()) {
-        output += "\n" + result.res;
-    }
-    std::ifstream elf_file("/tmp/a.out", std::ios::binary | std::ios::ate);
-    if (elf_file.is_open()) {
-        std::streamsize size = elf_file.tellg();
-        elf_file.seekg(0, std::ios::beg);
-        if (size > 0) {
-            binary_buffer.resize(size);
-            elf_file.read(binary_buffer.data(), size);
+    bool has_fatal = false, has_warnings = false;
+    try {
+        auto result = run::run("<wasm>", code, cfg);
+        std::cout.rdbuf(guard.old);
+        output = buffer.str();
+        out = &output;
+        slow_print("=== Diagnostics ===\n", BOLD);
+        if (result.tokens.error) {
+            slow_print(result.tokens.error->as_string() + "\n", RED);
+            has_fatal = true;
         }
-        elf_file.close();
-        std::remove("/tmp/a.out");
+        for (const auto& diag : result.errors) {
+            std::string color;
+            if (diag.level == "Warning") {
+                color = YELLOW;
+                has_warnings = true;
+            } else if (diag.level == "Error") {
+                color = MAGENTA;
+                has_fatal = true;
+            } else if (diag.level == "Severe" || diag.level == "Fatal") {
+                color = RED;
+                has_fatal = true;
+            }
+            if (diag.error) slow_print(diag.error->as_string() + "\n", color);
+        }
+        if (result.ast.error) {
+            slow_print(result.ast.error->as_string() + "\n", RED);
+            has_fatal = true;
+        }
+        slow_print("==============\n", BOLD);
+        if (has_fatal)
+            slow_print("Program exited with code 1\n", RED);
+        else
+            slow_print(result.res + "\n", has_warnings ? YELLOW : GREEN);
+        slow_print("==============\n", BOLD);
+        out = nullptr;
+    } catch (const std::exception& e) {
+        out = nullptr;
+        output = buffer.str() + "\ninternal compiler error: " + e.what() + "\n";
+        has_fatal = true;
+    } catch (...) {
+        out = nullptr;
+        output = buffer.str() + "\ninternal compiler error\n";
+        has_fatal = true;
     }
+    if (!has_fatal) {
+        std::ifstream elf_file("/tmp/a.out", std::ios::binary | std::ios::ate);
+        if (elf_file.is_open()) {
+            std::streamsize size = elf_file.tellg();
+            elf_file.seekg(0, std::ios::beg);
+            if (size > 0) {
+                binary_buffer.resize(size);
+                elf_file.read(binary_buffer.data(), size);
+            }
+        }
+    }
+    std::remove("/tmp/a.out");
     return output.c_str();
 }
 }

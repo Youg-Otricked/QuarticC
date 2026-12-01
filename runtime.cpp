@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <dirent.h>
 #include <unistd.h>
 extern "C" {
 [[noreturn]] void __qc_panic(const char* msg, const char* file, int line) {

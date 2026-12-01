@@ -14,7 +14,7 @@ if(APPLE OR EMSCRIPTEN)
 endif()
 find_package(LLVM REQUIRED CONFIG)
 if(EMSCRIPTEN)
-  find_package(LLD REQUIRED CONFIG)
+    find_package(LLD REQUIRED CONFIG)
 endif()
 if(NOT EMSCRIPTEN)
     find_package(Clang REQUIRED CONFIG
@@ -29,9 +29,18 @@ option(ENABLE_LLVM "Enable LLVM-based compiler" ON)
 option(CXX_RUNTIME "Build runtime.ll from runtime.cpp instead of runtime.qc" ON)
 set(RUNTIME_TARGET_FLAGS)
 if(EMSCRIPTEN)
-    set(COMPILER_FOR_RUNTIME em++)
+    find_program(HOST_CLANGXX NAMES clang++-23 clang++ REQUIRED)
+    set(COMPILER_FOR_RUNTIME "${HOST_CLANGXX}")
+    set(RUNTIME_TARGET_FLAGS
+        --target=x86_64-unknown-linux-musl
+        --sysroot=${CMAKE_SOURCE_DIR}/wasm_bundle/sysroot
+        -fno-exceptions -fno-rtti -fno-stack-protector
+        -nostdinc++)
 else()
     set(COMPILER_FOR_RUNTIME "${CMAKE_CXX_COMPILER}")
+    if(QC_RUNTIME_TARGET)
+        set(RUNTIME_TARGET_FLAGS --target=${QC_RUNTIME_TARGET})
+    endif()
 endif()
 if(NOT CXX_RUNTIME)
     if(NOT QC_EXECUTABLE)
