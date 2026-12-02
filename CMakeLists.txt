@@ -194,7 +194,7 @@ if(EMSCRIPTEN)
         "-sWASM=1"
         "-sFORCE_FILESYSTEM=1"
         "-sEXPORTED_FUNCTIONS=['_run_quantumc_code','_get_wasm_size','_get_wasm_ptr','_malloc','_free']"
-        "-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','FS']"
+        "-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','FS','HEAPU8']"
         "-sALLOW_MEMORY_GROWTH=1"
         "-sSTACK_SIZE=134217728"
         "-sMODULARIZE=1"

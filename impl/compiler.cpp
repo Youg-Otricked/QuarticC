@@ -3714,7 +3714,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
         return nullptr;
     }
     llvm::Type* srcTy = rhsVal->getType();
-    llvm::Value *newVal = rhsVal;
+    llvm::Value* newVal = rhsVal;
     if ((*asn)->op_tok.type == TokenType::EQ) {
         if (auto structTy = llvm::dyn_cast<llvm::StructType>(destTy)) {
             if (structTy->hasName()) {
@@ -5756,6 +5756,15 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 llvm::Value* ValueToStore = var_vals[i];
                 llvm::Type* valTy = ValueToStore->getType();
                 if (valTy->isIntegerTy()) {
+                    llvm::IntegerType* intPtrTy = builder->getIntNTy(getPtrSize());
+                    unsigned bits = valTy->getIntegerBitWidth();
+                    if (bits < getPtrSize()) {
+                        ValueToStore = paramTypeStrings.size() > i && !is_unsigned_type(paramTypeStrings[i])
+                                           ? builder->CreateSExt(ValueToStore, intPtrTy, "vararg_sext")
+                                           : builder->CreateZExt(ValueToStore, intPtrTy, "vararg_zext");
+                    } else if (bits > getPtrSize()) {
+                        ValueToStore = builder->CreateTrunc(ValueToStore, intPtrTy, "vararg_trunc");
+                    }
                     ValueToStore = builder->CreateIntToPtr(ValueToStore, builder->getPtrTy(), "vararg_int_to_ptr");
                 } else if (valTy->isFloatingPointTy()) {
                     llvm::Value* Int64Bits = nullptr;
