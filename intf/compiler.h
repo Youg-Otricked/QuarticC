@@ -3160,6 +3160,8 @@ class LLVMCompiler {
             auto& info = userTypes[baseTypeName(className)].classMethods[methodIdx];
             auto args = prepareArgs(&info, node->args);
             bool isVariadic = !info.params.empty() && info.params.back().type.value == "...";
+            std::vector<std::string> argTypes = {};
+            for (auto& arg : node->args) { argTypes.push_back(resolveTypeName(getExpressionType(arg, false), false)); }
             if (isVariadic) {
                 size_t numFixedParams = info.params.size() - 1;
                 std::vector<llvm::Value*> varVals;
@@ -3167,7 +3169,7 @@ class LLVMCompiler {
                     varVals.assign(args.begin() + numFixedParams, args.end());
                     args.resize(numFixedParams);
                 }
-                args.push_back(packVariadicArgs(varVals));
+                args.push_back(packVariadicArgs(varVals, argTypes));
             }
             this->currentGenericTypes = oldGenericTypes;
             currentGenericTypeStrings = oldGenericTypeStrings;
@@ -4311,7 +4313,7 @@ class LLVMCompiler {
         if (auto* existing = module->getNamedGlobal(name)) { return existing; }
         return new llvm::GlobalVariable(*module, type, true, llvm::GlobalValue::WeakODRLinkage, initializer, name);
     }
-    llvm::Value* packVariadicArgs(const std::vector<llvm::Value*>& var_vals) {
+    llvm::Value* packVariadicArgs(const std::vector<llvm::Value*>& var_vals, std::vector<std::string> argTypes = {}) {
         llvm::Value* args_cnt = builder->getInt32(var_vals.size());
         llvm::Value* items_array = builder->CreateAlloca(builder->getPtrTy(), args_cnt, "varargs_array");
         for (size_t i = 0; i < var_vals.size(); ++i) {
@@ -4324,16 +4326,24 @@ class LLVMCompiler {
                 builder->CreateStore(valueToStore, tempAlloc);
                 valueToStore = tempAlloc;
             } else if (valTy->isIntegerTy()) {
+                llvm::IntegerType* intPtrTy = builder->getIntNTy(getPtrSize());
+                unsigned bits = valTy->getIntegerBitWidth();
+                if (bits < getPtrSize()) {
+                    valueToStore = argTypes.size() > i && !is_unsigned_type(argTypes[i]) ? builder->CreateSExt(valueToStore, intPtrTy, "vararg_sext")
+                                                                                         : builder->CreateZExt(valueToStore, intPtrTy, "vararg_zext");
+                } else if (bits > getPtrSize()) {
+                    valueToStore = builder->CreateTrunc(valueToStore, intPtrTy, "vararg_trunc");
+                }
                 valueToStore = builder->CreateIntToPtr(valueToStore, builder->getPtrTy(), "vararg_int_to_ptr");
             } else if (valTy->isFloatingPointTy()) {
-                llvm::Value* int64Bits = nullptr;
+                llvm::Value* Int64Bits = nullptr;
                 if (valTy->isFloatTy()) {
-                    llvm::Value* int32Bits = builder->CreateBitCast(valueToStore, builder->getInt32Ty(), "float_to_i32");
-                    int64Bits = builder->CreateZExt(int32Bits, builder->getIntNTy(getPtrSize()), "i32_to_i64");
+                    valueToStore = builder->CreateFPExt(valueToStore, builder->getDoubleTy());
+                    Int64Bits = builder->CreateBitCast(valueToStore, builder->getIntNTy(getPtrSize()), "float_to_i64");
                 } else {
-                    int64Bits = builder->CreateBitCast(valueToStore, builder->getIntNTy(getPtrSize()), "double_to_i64");
+                    Int64Bits = builder->CreateBitCast(valueToStore, builder->getIntNTy(getPtrSize()), "double_to_i64");
                 }
-                valueToStore = builder->CreateIntToPtr(int64Bits, builder->getPtrTy(), "fp_bits_to_ptr");
+                valueToStore = builder->CreateIntToPtr(Int64Bits, builder->getPtrTy(), "fp_bits_to_ptr");
             }
             builder->CreateStore(valueToStore, element_ptr);
         }

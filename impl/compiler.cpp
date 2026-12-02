@@ -4515,7 +4515,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                             varVals.assign(args.begin() + numFixedParams, args.end());
                             args.resize(numFixedParams);
                         }
-                        args.push_back(packVariadicArgs(varVals));
+                        args.push_back(packVariadicArgs(varVals, argTypes));
                     }
                     llvm::Function* opMethod = findMethodOverload(className, "operator()", args);
                     if (!opMethod) {
@@ -4587,11 +4587,13 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     paramIdx++;
                     argValues.push_back(argVal);
                 }
+                std::vector<std::string> argTypes = {};
+                for (auto& arg : call.arg_nodes) { argTypes.push_back(resolveTypeName(getExpressionType(arg, false), false)); }
                 if (funcDef->params.size() > 0 && funcDef->params.back().type.value == "...") {
                     size_t fixedCount = funcDef->params.size() - 1;
                     std::vector<llvm::Value*> varVals(argValues.begin() + fixedCount, argValues.end());
                     argValues.resize(fixedCount);
-                    argValues.push_back(packVariadicArgs(varVals));
+                    argValues.push_back(packVariadicArgs(varVals, argTypes));
                 }
                 return builder->CreateCall(fn, argValues);
             }
@@ -4675,7 +4677,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     size_t fixedCount = ctorInfo->params.size();
                     std::vector<llvm::Value*> varVals(ctorArgs.begin() + fixedCount, ctorArgs.end());
                     ctorArgs.resize(fixedCount);
-                    ctorArgs.push_back(packVariadicArgs(varVals));
+                    ctorArgs.push_back(packVariadicArgs(varVals, arg_types));
                 }
                 std::vector<std::string> paramTypes;
                 if (ctorInfo) {
@@ -5665,7 +5667,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                         varVals.assign(args.begin() + numFixedParams, args.end());
                         args.resize(numFixedParams);
                     }
-                    args.push_back(packVariadicArgs(varVals));
+                    args.push_back(packVariadicArgs(varVals, argTypes));
                 }
                 llvm::Function* opMethod = findMethodOverload(className, "operator()", args);
                 if (!opMethod) {
@@ -5769,8 +5771,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 } else if (valTy->isFloatingPointTy()) {
                     llvm::Value* Int64Bits = nullptr;
                     if (valTy->isFloatTy()) {
-                        llvm::Value* Int32Bits = builder->CreateBitCast(ValueToStore, builder->getInt32Ty(), "float_to_i32");
-                        Int64Bits = builder->CreateZExt(Int32Bits, builder->getIntNTy(getPtrSize()), "i32_to_i64");
+                        ValueToStore = builder->CreateFPExt(ValueToStore, builder->getDoubleTy());
+                        Int64Bits = builder->CreateBitCast(ValueToStore, builder->getIntNTy(getPtrSize()), "float_to_i64");
                     } else {
                         Int64Bits = builder->CreateBitCast(ValueToStore, builder->getIntNTy(getPtrSize()), "double_to_i64");
                     }
@@ -6327,11 +6329,13 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
                 }
                 paramNo++;
             }
+            std::vector<std::string> argTypes = {};
+            for (auto& arg : (*call)->args) { argTypes.push_back(resolveTypeName(getExpressionType(arg, false), false)); }
             if (funcDef->params.size() > 0 && funcDef->params.back().type.value == "...") {
                 size_t fixedCount = funcDef->params.size() - 1;
                 std::vector<llvm::Value*> varVals(argValues.begin() + fixedCount, argValues.end());
                 argValues.resize(fixedCount);
-                argValues.push_back(packVariadicArgs(varVals));
+                argValues.push_back(packVariadicArgs(varVals, argTypes));
             }
             if (!fn) {
                 cg_error((*call)->method_name.pos, "method '" + methodName + "' not found on type '" + targetClass + "'", "QC-T052");
@@ -6364,10 +6368,24 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
                 builder->CreateStore(val, tempAlloc);
                 val = tempAlloc;
             } else if (val->getType()->isIntegerTy()) {
-                val = builder->CreateIntToPtr(val, builder->getPtrTy());
+                llvm::IntegerType* intPtrTy = builder->getIntNTy(getPtrSize());
+                unsigned bits = val->getType()->getIntegerBitWidth();
+                if (bits < getPtrSize()) {
+                    val = argTypes.size() > i && !is_unsigned_type(argTypes[i]) ? builder->CreateSExt(val, intPtrTy, "vararg_sext")
+                                                                                : builder->CreateZExt(val, intPtrTy, "vararg_zext");
+                } else if (bits > getPtrSize()) {
+                    val = builder->CreateTrunc(val, intPtrTy, "vararg_trunc");
+                }
+                val = builder->CreateIntToPtr(val, builder->getPtrTy(), "vararg_int_to_ptr");
             } else if (val->getType()->isFloatingPointTy()) {
-                llvm::Value* asInt = builder->CreateBitCast(val, builder->getIntNTy(getPtrSize()));
-                val = builder->CreateIntToPtr(asInt, builder->getPtrTy());
+                llvm::Value* Int64Bits = nullptr;
+                if (val->getType()->isFloatTy()) {
+                    val = builder->CreateFPExt(val, builder->getDoubleTy());
+                    Int64Bits = builder->CreateBitCast(val, builder->getIntNTy(getPtrSize()), "float_to_i64");
+                } else {
+                    Int64Bits = builder->CreateBitCast(val, builder->getIntNTy(getPtrSize()), "double_to_i64");
+                }
+                val = builder->CreateIntToPtr(Int64Bits, builder->getPtrTy(), "fp_bits_to_ptr");
             }
             builder->CreateStore(val, element_ptr);
         }
