@@ -1660,6 +1660,7 @@ Prs Parser::atom() {
         if (res.error) return res.to_prs();
         return res.success(new UnaryOpNode(tok, n));
     }
+    if (tok.type == TokenType::KEYWORD && tok.value == "try") { return this->try_stmt(); }
     if (tok.type == TokenType::LBRACE) {
         ParseResult res2;
         Position start_pos = this->current_tok.pos;
@@ -3099,11 +3100,6 @@ Prs Parser::try_stmt() {
     this->advance();
     AnyNode values = res.reg(this->text_unops());
     if (res.error) { return res.to_prs(); }
-    if (this->current_tok.type != TokenType::SEMICOLON) {
-        res.failure(new MissingSemicolonError(this->current_tok.pos));
-        return res.to_prs();
-    }
-    this->advance();
     return res.success(new TryNode(values, start_pos));
 }
 Prs Parser::return_stmt() {
@@ -3637,7 +3633,6 @@ Prs Parser::statement() {
         this->advance();
         return res.success(node);
     }
-    if (tok.type == TokenType::KEYWORD && tok.value == "try") { return this->try_stmt(); }
     if (tok.type == TokenType::KEYWORD && tok.value == "return") { return this->return_stmt(); }
     if (tok.type == TokenType::KEYWORD && tok.value == "break") {
         this->advance();
