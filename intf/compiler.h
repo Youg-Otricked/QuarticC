@@ -64,11 +64,6 @@ struct FunctionSignature {
     llvm::FunctionType* type;
     std::vector<llvm::Value*> defaultValues;
 };
-struct ExceptionHandlerInfo {
-    llvm::Function* function;
-    llvm::BasicBlock* landingPad;
-    std::string catchType;
-};
 class LLVMCompiler {
   public:
     std::string to_snake_case(std::string_view name, bool scream) {
@@ -581,7 +576,6 @@ class LLVMCompiler {
     std::unordered_map<std::string, std::string> currentGenericTypeStrings;
     std::unordered_map<std::string, GenericType> currentNonTypeGenericValues;
     std::unordered_map<std::string, UserTypeInfo> substitutedUnions;
-    std::vector<ExceptionHandlerInfo> handlers;
     llvm::Value* currentThis = nullptr;
     std::string currentClassName = "";
     std::vector<std::vector<StatementsNode*>> defersStack = {{}};
@@ -2021,7 +2015,7 @@ class LLVMCompiler {
                         return nullptr;
                     }
                     llvm::Function* ctor = !candidateArgTypes.empty()
-                                               ? findMethodOverloadFromTypes(mangledClassName, classShortName, candidateArgTypes)
+                                               ? findMethodOverloadFromTypes(mangledClassName, classShortName, candidateArgTypes, {srcType})
                                                : nullptr;
                     if (ctor) {
                         llvm::AllocaInst* tmpInstance = createEntryAlloca("implicit_ctor_tmp", destTy);
@@ -2056,7 +2050,6 @@ class LLVMCompiler {
         llvm::Function* opMethod = findMethodOverload(mangledName, "operator[]=", {array, len});
         if (opMethod) {
             emitVirtualOrDirectCall(mangledName, "operator[]=", out, {array, len});
-
         } else {
             return nullptr;
         }
@@ -2649,7 +2642,7 @@ class LLVMCompiler {
             if (genericiseOrFindClass(ptrTy)) {
                 llvm::Value* obj = emitLValue((*arrAcc)->base, true);
                 llvm::Value* idx = emitExpr((*arrAcc)->indices[0]);
-                return emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx});
+                return emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx}, {resolveTypeName(getExpressionType((*arrAcc)->indices[0], false), false)});
             }
             if (fallback) return emitExpr(node);
         }
@@ -2856,7 +2849,7 @@ class LLVMCompiler {
                 if (!st->isOpaque()) {
                     std::string mangledClassName = st->getName().str();
                     llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName,
-                                                                           "operator[]=", {srcTy->getArrayElementType(), builder->getInt32Ty()});
+                                                                           "operator[]=", {srcTy, builder->getInt32Ty()}, {resolveTypeName(getExpressionType(argNode, false), false), "int"});
                     if (opMethod) {
                         llvm::Value* hiddenInstance = builder->CreateAlloca(paramTy, nullptr, "arr_lit_tmp");
                         builder->CreateMemSet(hiddenInstance, builder->getInt8(0), module->getDataLayout().getTypeAllocSize(paramTy),
@@ -3414,13 +3407,13 @@ class LLVMCompiler {
                 if (!st->isOpaque() && !st->isLiteral()) {
                     std::string mangledClassName = st->getName().str();
                     llvm::Function* opMethod = findMethodOverloadFromTypes(
-                        mangledClassName, "operator[]=", {actual->getType()->getArrayElementType(), builder->getInt32Ty()});
+                        mangledClassName, "operator[]=", {actual->getType(), builder->getInt32Ty()}, {i < paramTypes.size() ? paramTypes[i] : "", "int"});
                     if (opMethod) {
                         llvm::Value* hiddenInstance = builder->CreateAlloca(expected, nullptr, "arr_lit_tmp");
                         builder->CreateMemSet(hiddenInstance, builder->getInt8(0), module->getDataLayout().getTypeAllocSize(expected),
                                               llvm::MaybeAlign());
                         emitVirtualOrDirectCall(mangledClassName, "operator[]=", hiddenInstance,
-                                                {actual, builder->getInt32(actual->getType()->getArrayNumElements())});
+                                                {actual, builder->getInt32(actual->getType()->getArrayNumElements())}, {i < paramTypes.size() ? paramTypes[i] : "", "int"});
                         if (expected->isPointerTy()) {
                             reconciled.push_back(hiddenInstance);
                         } else {
@@ -3500,7 +3493,7 @@ class LLVMCompiler {
         }
         return args;
     }
-    llvm::Value* emitMethodCall(llvm::Function* method, llvm::Value* thisPtr, const std::vector<llvm::Value*>& args, const std::string& name);
+    llvm::Value* emitMethodCall(llvm::Function* method, llvm::Value* thisPtr, const std::vector<llvm::Value*>& args, const std::string& name, const std::vector<std::string>& argTypes = {}, const std::vector<std::string>& paramTypes = {});
     std::string resolveVirtualTargetClass(const std::string& declaredClass, const std::string& methodName, size_t argCount) {
         for (auto& m : userTypes[baseTypeName(declaredClass)].classMethods) {
             if (m.name_tok.value == methodName && m.params.size() == argCount) return declaredClass;
@@ -3555,13 +3548,13 @@ class LLVMCompiler {
                 (cleanAct.ends_with("*") || cleanAct.ends_with("[]") || cleanAct == "nullptr")) {
                 return true;
             }
-            if (llvmTypeFor(paramType) && llvmTypeFor(cleanAct) && implicitCastPenalty(llvmTypeFor(paramType), llvmTypeFor(cleanAct)) >= 0) {
+            if (llvmTypeFor(paramType) && llvmTypeFor(cleanAct) && implicitCastPenalty(llvmTypeFor(paramType), llvmTypeFor(cleanAct), cleanAct) >= 0) {
                 return true;
             }
         }
         return false;
     }
-    int implicitCastPenalty(llvm::Type* expected, llvm::Type* actual, bool allow_implicit_ctor = true) {
+    int implicitCastPenalty(llvm::Type* expected, llvm::Type* actual, std::string type = "", bool allow_implicit_ctor = true) {
         if (expected == actual) return 0;
         auto isCharLike = [](llvm::Type* t) -> bool {
             if (t->isPointerTy()) return true;
@@ -3580,7 +3573,7 @@ class LLVMCompiler {
             if (!st->isOpaque()) {
                 std::string mangledClassName = st->getName().str();
                 llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName,
-                                                                       "operator[]=", {actual->getArrayElementType(), builder->getInt32Ty()});
+                                                                       "operator[]=", {actual, builder->getInt32Ty()}, {type, "int"});
                 if (opMethod) { return 1; }
             }
         }
@@ -3596,12 +3589,16 @@ class LLVMCompiler {
                         for (auto* ctorFn : ctorIt->second) {
                             if (ctorFn->arg_size() == 2) {
                                 llvm::Type* ctorParamTy = ctorFn->getFunctionType()->getParamType(1);
-                                if (implicitCastPenalty(ctorParamTy, actual) >= 0) { return 5; }
+                                if (implicitCastPenalty(ctorParamTy, actual, type) >= 0) { return 5; }
                             }
                         }
                     }
                 }
             }
+        }
+        if (type.ends_with("&")) {
+            type.pop_back();
+            return implicitCastPenalty(expected, llvmTypeFor(type), type, allow_implicit_ctor);
         }
         return -1;
     }
@@ -3674,7 +3671,7 @@ class LLVMCompiler {
                         } else if (llvmTypeFor(expected) && llvmTypeFor(actual)) {
                             llvm::Type* expTy = llvmTypeFor(expected);
                             llvm::Type* actTy = llvmTypeFor(actual);
-                            int castPenalty = implicitCastPenalty(expTy, actTy);
+                            int castPenalty = implicitCastPenalty(expTy, actTy, actual);
                             if (castPenalty >= 0) {
                                 currentScore += 3 + castPenalty;
                             } else {
@@ -3710,7 +3707,8 @@ class LLVMCompiler {
         }
         return nullptr;
     }
-    llvm::Function* findMethodOverloadFromTypes(const std::string& className, const std::string& methodName, const std::vector<llvm::Type*>& args) {
+    llvm::Function* findMethodOverloadFromTypes(const std::string& className, const std::string& methodName, const std::vector<llvm::Type*>& args,
+                                                const std::vector<std::string>& arg_types = {}) {
         std::string resolvedClassName = resolveTypeName(className, false);
         std::string currentClass = resolvedClassName;
         while (!currentClass.empty()) {
@@ -3747,7 +3745,7 @@ class LLVMCompiler {
                                     bool actPtrOrArr = actual->isPointerTy() || actual->isArrayTy();
                                     if (expPtrOrArr && actPtrOrArr) {
                                         currentScore += 1;
-                                    } else if (int cast = implicitCastPenalty(expected, actual); cast >= 0) {
+                                    } else if (int cast = implicitCastPenalty(expected, actual, arg_types.size() > i ? arg_types[i] : ""); cast >= 0) {
                                         currentScore += cast;
                                     } else {
                                         matches = false;
@@ -3779,7 +3777,8 @@ class LLVMCompiler {
                                     bool actPtrOrArr = actual->isPointerTy() || actual->isArrayTy();
                                     if (expPtrOrArr && actPtrOrArr) {
                                         currentScore += 1;
-                                    } else if (int cast = implicitCastPenalty(expected, actual); cast >= 0) {
+                                    } else if (int cast = implicitCastPenalty(expected, actual, arg_types.size() > i ? arg_types[i] : "");
+                                               cast >= 0) {
                                         currentScore += cast;
                                     } else {
                                         matches = false;
@@ -3821,10 +3820,10 @@ class LLVMCompiler {
 
         return nullptr;
     }
-    llvm::Function* findMethodOverload(const std::string& className, const std::string& methodName, const std::vector<llvm::Value*>& args) {
+    llvm::Function* findMethodOverload(const std::string& className, const std::string& methodName, const std::vector<llvm::Value*>& args, const std::vector<std::string>& literalTypes = {}) {
         std::vector<llvm::Type*> argTypes;
         for (llvm::Value* arg : args) { argTypes.push_back(arg == nullptr ? nullptr : arg->getType()); }
-        return findMethodOverloadFromTypes(className, methodName, argTypes);
+        return findMethodOverloadFromTypes(className, methodName, argTypes, literalTypes);
     }
     llvm::Value* decayArrayToPointer(llvm::Value* v) {
         if (!v) return nullptr;
@@ -3855,8 +3854,8 @@ class LLVMCompiler {
         return nullptr;
     }
     llvm::Value* emitVirtualOrDirectCall(const std::string& ty, const std::string& methodName, llvm::Value* payload,
-                                         const std::vector<llvm::Value*>& args) {
-        llvm::Function* method = findMethodOverload(ty, methodName, args);
+                                         const std::vector<llvm::Value*>& args, const std::vector<std::string>& argTypes = {}) {
+        llvm::Function* method = findMethodOverload(ty, methodName, args, argTypes);
         if (!method) return nullptr;
         ClassMethodInfo* info = nullptr;
         std::string searchClass = baseTypeName(ty);
@@ -3879,6 +3878,8 @@ class LLVMCompiler {
             }
             searchClass = userTypes.at(baseTypeName(searchClass)).baseClassName;
         }
+        std::vector<std::string> paramTypes;
+        for (const auto& param : info->params) paramTypes.push_back(resolveTypeName(param.type.value, false));
         auto vtableIt = vtables.find(ty);
         auto slotIt = vtableSlotIndex.find(ty);
         if (vtableIt != vtables.end() && slotIt != vtableSlotIndex.end()) {
@@ -3903,7 +3904,7 @@ class LLVMCompiler {
                 return builder->CreateCall(method->getFunctionType(), fnPtr, allArgs);
             }
         }
-        return emitMethodCall(method, payload, args, methodName);
+        return emitMethodCall(method, payload, args, methodName, argTypes, paramTypes);
     }
     uint64_t parseInteger(std::string s) {
         int base = 10;

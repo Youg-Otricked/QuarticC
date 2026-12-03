@@ -467,6 +467,17 @@ if [ "$MODE" = "build" ] || [ "$MODE" = "" ]; then
             install_llvm_tarball
         }
     fi
+    case "$os" in
+    Darwin) need_pkg "blake3" ;;
+    Linux)
+        case "$family" in
+        *arch*) need_pkg "libblake3" ;;
+        *fedora* | *rhel*) need_pkg "blake3-devel" ;;
+        *alpine*) need_pkg "blake3-dev" ;;
+        *) need_pkg "libblake3-dev" ;; 
+        esac
+        ;;
+    esac
     compile_source
     echo "Installation complete! Installation locations:"
     echo " ~/.qc/bin/qc"

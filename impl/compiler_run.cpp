@@ -1,4 +1,7 @@
 #include "main.h"
+#ifndef __EMSCRIPTEN__
+#include "cache.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -83,6 +86,8 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             config.target = argv[++i];
+        } else if (arg == "--dont-link-objects") {
+            config.link_objects = false;   
         } else if (arg == "--silent-version" || arg == "-sv") {
             std::cout << ver << '\n';
             return 0;
@@ -195,6 +200,10 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Error: -o requires output filename\n";
                 return 1;
             }
+#ifndef __EMSCRIPTEN__
+        } else if (arg == "-no-incremental") {
+            cache::is_enabled = false;
+#endif
         } else if (arg == "-dynamic") {
             config.dynamic = true;
         } else if (arg == "-ad" || arg == "--alias-dir") {

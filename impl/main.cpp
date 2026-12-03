@@ -49,6 +49,7 @@ int link_in_process(const std::vector<std::string>& args_str) {
     return r.retCode;
 }
 #endif
+
 namespace run {
 std::string collapse_inline_brackets(const std::string& s) {
     std::string out;

@@ -21,6 +21,7 @@ if(NOT EMSCRIPTEN)
         PATHS "${LLVM_CMAKE_DIR}/../clang" "${LLVM_INSTALL_PREFIX}/lib/cmake/clang"
         NO_DEFAULT_PATH
     )
+    find_package(BLAKE3 CONFIG REQUIRED)
 endif()
 if(LLVM_VERSION_MAJOR LESS 21)
     message(FATAL_ERROR "LLVM 21+ required, found ${LLVM_VERSION_MAJOR}")
@@ -65,15 +66,6 @@ if(CXX_RUNTIME)
         VERBATIM
     )
 else()
-    set(RUNTIMENEEDS_LL_PATH "${CMAKE_CURRENT_BINARY_DIR}/runtimeneeds.ll")
-    add_custom_command(
-        OUTPUT "${RUNTIMENEEDS_LL_PATH}"
-        COMMAND ${COMPILER_FOR_RUNTIME} ${RUNTIME_TARGET_FLAGS} -S -emit-llvm -O3
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtimeneeds.cpp"
-            -o "${RUNTIMENEEDS_LL_PATH}"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtimeneeds.cpp"
-        VERBATIM
-    )
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime.ll"
         COMMAND "${QC_EXECUTABLE}" -co -nrt ${RUNTIME_TARGET_FLAGS} -O3
@@ -175,7 +167,7 @@ if(ENABLE_LLVM)
         find_library(CLANG_LIB NAMES clang clang-${LLVM_VERSION_MAJOR} PATHS "${_llvm_lib_hint}" NO_DEFAULT_PATH REQUIRED)
         message(STATUS "LLVM lib:  ${LLVM_LIB}")
         message(STATUS "Clang lib: ${CLANG_LIB}")
-        target_link_libraries(qc PRIVATE ${LLVM_LIB} ${CLANG_LIB} ${LLVM_SYSTEM_LIBS})
+        target_link_libraries(qc PRIVATE ${LLVM_LIB} ${CLANG_LIB} ${LLVM_SYSTEM_LIBS} BLAKE3::blake3)
         target_link_options(qc PRIVATE "LINKER:-rpath,${_llvm_lib_hint}")
         if(NOT APPLE)
             target_link_options(qc PRIVATE "LINKER:--disable-new-dtags")

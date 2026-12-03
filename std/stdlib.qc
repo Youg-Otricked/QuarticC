@@ -1676,3 +1676,4 @@ namespace Filesystem {
         return true;
     }
 }
+//? Filesystem is designed to mirror std::filesystem and add some usefull missing technologies

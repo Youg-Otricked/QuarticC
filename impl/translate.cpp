@@ -2,7 +2,7 @@
 #include "translate.h"
 #include "compiler.h"
 #include "lexer.h"
-static std::string clang_resource_dir() {
+std::string clang_resource_dir() {
     static std::string dir;
     static bool loaded = false;
     if (loaded) return dir;
@@ -110,6 +110,12 @@ int Translator::translate_header() {
         }
         clang_disposeDiagnostic(d);
     }
+    clang_getInclusions(
+        tu,
+        [](CXFile f, CXSourceLocation*, unsigned, CXClientData d) {
+            static_cast<std::vector<std::string>*>(d)->push_back(str(clang_getFileName(f)));
+        },
+        &ctx->included_files);
     clang_visitChildren(
         clang_getTranslationUnitCursor(tu),
         [](CXCursor c, CXCursor, CXClientData data) {

@@ -3,17 +3,6 @@ namespace Exported {
 }
 int main() {
 }
-namespace ImImportant {
-    int x = 0;
-    int add(int z, int y) {
-        return z + y;
-    }
-    class C {
-        C() {
-            IO::qout("%i", ImUnimportant::add(123, 321));
-        }
-    }
-}
 namespace ImUnimportant {
     int c = 0;
     int add(int x, int y) {
@@ -25,6 +14,17 @@ namespace ImUnimportant {
     class C {
         C() {
             
+        }
+    }
+}
+namespace ImImportant {
+    int x = 0;
+    int add(int z, int y) {
+        return z + y;
+    }
+    class C {
+        C() {
+            IO::qout("%i", ImUnimportant::add(123, 321));
         }
     }
 }

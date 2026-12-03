@@ -7,12 +7,14 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+std::string clang_resource_dir();
 struct TranslateCtx {
     std::string header;
     std::vector<std::string> args;
     std::vector<Error*> errors;
     std::unordered_set<std::string>* emitted = nullptr;
     std::unordered_set<std::string>* skipped = nullptr;
+    std::vector<std::string> included_files;
 };
 class Translator {
   public:

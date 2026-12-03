@@ -247,6 +247,15 @@ FINALLY IM DONE WHY DID THAT TAKE 5 DAYS AAGHAGAHGAH IT WORKS
 
 Please don't.
 
+## Most Usefull/Needed Contributions
+
+The following are a list of great high-importance/starter contributions.
+
+- Incremental Builds (cache.h already contains the hashing, it just needs to be hooked up and made work) (high-importance)
+- Make References More Surefire (test + fix) (starter + high-importance))
+- File-To-Header (starter + high-importance)
+- Error Improvements (starter + high-importance)
+
 ---
 
 ## License

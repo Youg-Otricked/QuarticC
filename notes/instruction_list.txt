@@ -1,0 +1,15 @@
+switch, indirectbr, callbr, unreachable, fneg, add, sub, mul, udiv, sdiv, urem,
+srem, fadd, fsub, fmul, fdiv, frem, Shifts: shl, lshr, ashr, and, or, xor, rrot, 
+lrot, extractvalue, insertvalue, alloca, load, store, fence, cmpxchg, atomicrmw, 
+getelementptr, trunc, zext, sext, fptrunc, fpext, fptoui, fptosi, uitofp, sitofp, 
+ptrtoint, inttoptr, bitcast, addrspacecast, bbs with arguments, select, freeze, call, va_arg (for c interop)
+nsw/nuw, exact, inbounds, volatile, align
+memcpy memmove memset (all inline)
+ctlz/cttz
+ctpop
+bswap
+bitreverse
+saddwof, uaddwof, ssubwof, usubwof, smulwof, umulwof
+saddsat, uaddsat, ssubsat, usubsat
+fma, sqrt, fabs, floor, ceil, trunc, round
+minnum/maxnum, smin/smax/umin/umax, assume, expect, trap/debugtrap

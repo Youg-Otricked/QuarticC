@@ -1,10 +1,11 @@
 #ifndef MAIN_H
 #define MAIN_H
-#include <string>
-#include <vector>
-#include <unordered_map>
 #include "nodes.h"
 #include "translate.h"
+#include <string>
+#include <unordered_map>
+#include <vector>
+const static char* quarticc_version = "\"x1.0.48R\"";
 extern "C" const char _binary_runtime_ll_start[];
 extern "C" const size_t _binary_runtime_ll_size;
 namespace run {
@@ -130,7 +131,7 @@ struct RunConfig {
 #ifdef __mips64
         {"__mips64", "1"},
 #endif
-        {"__quarticc", "\"x1.0.48R\""}};
+        {"__quarticc", quarticc_version}};
     bool progress = false;
     std::unordered_map<std::string, WarningLevel> warnings;
     bool translate_c = false;
@@ -141,9 +142,9 @@ struct RunConfig {
     bool dynamic = false;
     std::vector<std::string> include_dirs;
     bool debug_symbols = false;
+    bool link_objects = true;
     StdlibType stdlib_type;
 };
 Mer run(std::string file, std::string text, RunConfig config);
-} // namespace Run
+} // namespace run
 #endif
-

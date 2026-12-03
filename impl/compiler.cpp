@@ -778,12 +778,15 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                     std::string callName = (*varAccess)->var_name_tok.value;
                     if (callName == classInfo.baseClassName) {
                         std::vector<llvm::Value*> parentArgs;
+                        std::vector<std::string> args;
                         for (auto& argNode : method.parentConstructorCall->arg_nodes) {
                             llvm::Value* arg = emitExpr(argNode);
                             if (!arg) continue;
+                            args.push_back(resolveTypeName(getExpressionType(argNode, false), false));
                             parentArgs.push_back(arg);
                         }
-                        llvm::Function* parentCtor = findMethodOverload(classInfo.baseClassName, classInfo.baseClassName, parentArgs);
+
+                        llvm::Function* parentCtor = findMethodOverload(classInfo.baseClassName, classInfo.baseClassName, parentArgs, args);
                         if (parentCtor) {
                             std::vector<std::string> out;
                             for (const auto& n : method.parentConstructorCall->arg_nodes)
@@ -1736,8 +1739,9 @@ LLVMCompiler::LLVMCompiler(std::unordered_map<std::string, UserTypeInfo>& userTy
     this->is_main = is_main;
 }
 llvm::Value* LLVMCompiler::emitMethodCall(llvm::Function* method, llvm::Value* thisPtr, const std::vector<llvm::Value*>& args,
-                                          const std::string& name) {
-    auto callArgs = reconcileArgs(method, thisPtr, args);
+                                          const std::string& name, const std::vector<std::string>& argTypes,
+                                          const std::vector<std::string>& paramTypes) {
+    auto callArgs = reconcileArgs(method, thisPtr, args, paramTypes, argTypes);
     bool returnsVoid = method->getReturnType()->isVoidTy();
     auto* call = builder->CreateCall(method, callArgs);
     if (!returnsVoid) { call->setName(name + "_result"); }
@@ -1867,7 +1871,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                         std::string opMethodName = getOperatorMethodName((*bin)->op_tok.type);
                         if (!opMethodName.empty()) {
                             std::vector<llvm::Value*> args = {R};
-                            llvm::Function* opMethod = findMethodOverload(className, opMethodName, args);
+                            llvm::Function* opMethod = findMethodOverload(className, opMethodName, args,
+                                                                          {resolveTypeName(getExpressionType((*bin)->right_node, false), false)});
                             if (opMethod) {
                                 std::vector<llvm::Value*> allArgs = {L, R};
                                 return builder->CreateCall(opMethod, allArgs, "op_result");
@@ -1897,7 +1902,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                     std::string opMethodName = getRoperatorMethodName((*bin)->op_tok.type);
                     if (!opMethodName.empty()) {
                         std::vector<llvm::Value*> args = {L};
-                        llvm::Function* opMethod = findMethodOverload(className, opMethodName, args);
+                        llvm::Function* opMethod = findMethodOverload(className, opMethodName, args,
+                                                                      {resolveTypeName(getExpressionType((*bin)->left_node))});
                         if (opMethod) {
                             std::vector<llvm::Value*> allArgs = {R, L};
                             return builder->CreateCall(opMethod, allArgs, "op_result");
@@ -1943,8 +1949,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
 
                 if (!opMethodName.empty()) {
                     std::vector<llvm::Value*> args = {R};
-                    llvm::Function* opMethod = findMethodOverload(className, opMethodName, args);
-
+                    llvm::Function* opMethod = findMethodOverload(className, opMethodName, args,
+                                                                  {resolveTypeName(getExpressionType((*bin)->right_node, false), false)});
                     if (opMethod) {
                         llvm::AllocaInst* temp = createEntryAlloca("temp_op_lhs", lty);
                         builder->CreateStore(L, temp);
@@ -1974,7 +1980,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                 std::string opMethodName = getOperatorMethodName((*bin)->op_tok.type);
                 if (!opMethodName.empty()) {
                     std::vector<llvm::Value*> args = {L};
-                    llvm::Function* opMethod = findMethodOverload(className, opMethodName, args);
+                    llvm::Function* opMethod = findMethodOverload(className, opMethodName, args,
+                                                                  {resolveTypeName(getExpressionType((*bin)->left_node, false), false)});
                     if (opMethod) {
                         llvm::AllocaInst* temp = createEntryAlloca("temp_op_rhs", rty);
                         builder->CreateStore(R, temp);
@@ -2713,7 +2720,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                             args.push_back(arg);
                             i++;
                         }
-                        llvm::Function* ctor = findMethodOverload(mangledName, ctorMethodName, args);
+                        llvm::Function* ctor = findMethodOverload(mangledName, ctorMethodName, args, arg_types);
                         if (ctor) {
                             std::vector<std::string> paramTypes;
                             if (ctorInfo) {
@@ -2747,11 +2754,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     }
                 }
                 if (rhs->getType() != classTy) {
+                    std::vector<std::string> arg_types;
+                    for (auto& argNode : (*call)->arg_nodes) { arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false)); }
                     std::string mangledName = buildMangledName(qcType, genericParams);
                     if (llvm::Function* ctor = findMethodOverload(
-                            mangledName, baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1), {rhs})) {
-                        std::vector<std::string> arg_types;
-                        for (auto& argNode : (*call)->arg_nodes) { arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false)); }
+                            mangledName, baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1), {rhs}, arg_types)) {
                         ClassMethodInfo* ctorInfo = findMethodInfo(
                             mangledName, baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1), arg_types);
                         std::vector<std::string> paramTypes;
@@ -2808,7 +2815,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 std::string ctorName = baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1);
                 std::string rhsType = resolveTypeName(getExpressionType((*va)->value_node, false), false);
 
-                if (llvm::Function* ctor = findMethodOverload(mangledName, ctorName, {rhs})) {
+                if (llvm::Function* ctor = findMethodOverload(mangledName, ctorName, {rhs}, {rhsType})) {
                     ClassMethodInfo* ctorInfo = findMethodInfo(mangledName, ctorName, {rhsType});
                     std::vector<std::string> paramTypes;
                     if (ctorInfo && !ctorInfo->params.empty()) { paramTypes.push_back(ctorInfo->params[0].type.value); }
@@ -3011,7 +3018,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                             args.push_back(arg);
                             i++;
                         }
-                        llvm::Function* ctor = findMethodOverload(qcType, ctorMethodName, args);
+                        llvm::Function* ctor = findMethodOverload(qcType, ctorMethodName, args, arg_types);
                         if (ctor) {
                             std::vector<std::string> paramTypes;
                             if (ctorInfo) {
@@ -3040,13 +3047,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                             rhs = builder->CreateLoad(classTy, rhs, "strip_ref");
                         }
                     }
+                    std::vector<std::string> arg_types;
+                    for (auto& argNode : (*call)->arg_nodes) { arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false)); }
                     if (rhs->getType() != classTy) {
                         if (llvm::Function* ctor = findMethodOverload(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1),
-                                                                      {rhs})) {
-                            std::vector<std::string> arg_types;
-                            for (auto& argNode : (*call)->arg_nodes) {
-                                arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false));
-                            }
+                                                                      {rhs}, arg_types)) {
                             ClassMethodInfo* ctorInfo = findMethodInfo(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1),
                                                                        arg_types);
                             std::vector<std::string> paramTypes;
@@ -3098,7 +3103,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     std::string mangledName = qcType;
                     std::string ctorName = baseTypeName(mangledName).substr(baseTypeName(mangledName).rfind(':') + 1);
                     std::string rhsType = resolveTypeName(getExpressionType((*va)->value_node, false), false);
-                    if (llvm::Function* ctor = findMethodOverload(mangledName, ctorName, {rhs})) {
+                    if (llvm::Function* ctor = findMethodOverload(mangledName, ctorName, {rhs}, {rhsType})) {
                         ClassMethodInfo* ctorInfo = findMethodInfo(mangledName, ctorName, {rhsType});
                         std::vector<std::string> paramTypes;
                         if (ctorInfo && !ctorInfo->params.empty()) { paramTypes.push_back(ctorInfo->params[0].type.value); }
@@ -3737,7 +3742,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                         }
                     }
                     std::vector<llvm::Value*> args = {rhsVal};
-                    llvm::Function* opMethod = findMethodOverload(className, "operator=", args);
+                    llvm::Function* opMethod = findMethodOverload(className, "operator=", args, {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                     if (opMethod) {
                         llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
                         if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
@@ -3749,7 +3754,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                         if (mthdInfo)
                             for (auto& param : mthdInfo->params) paramTypes.push_back(resolveTypeName(param.type.value, false));
                         std::vector<llvm::Value*> allArgs = reconcileArgs(opMethod, alloc, {rhsVal}, paramTypes,
-                                                                          {resolveTypeName(getExpressionType((*asn)->value), false)});
+                                                                          {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                         llvm::Value* callResult = builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
                         return callResult;
                     }
@@ -3776,19 +3781,19 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 std::string className = structTy->getName().str();
                 if (genericiseOrFindClass(className)) {
                     std::vector<llvm::Value*> args = {rhsVal};
-                    llvm::Function* opMethod = findMethodOverload(className, getCombinationalOperatorMethodName((*asn)->op_tok.type), args);
+                    llvm::Function* opMethod = findMethodOverload(className, getCombinationalOperatorMethodName((*asn)->op_tok.type), args, {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                     if (opMethod) {
                         llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
                         if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
                             rhsVal = builder->CreateLoad(expectedRhsTy, rhsVal, "op_rhs_load");
                         }
                         ClassMethodInfo* mthdInfo = findMethodInfo(className, getCombinationalOperatorMethodName((*asn)->op_tok.type),
-                                                                   {resolveTypeName(getExpressionType((*asn)->value), false)});
+                                                                   {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                         std::vector<std::string> paramTypes;
                         if (mthdInfo)
                             for (auto& param : mthdInfo->params) paramTypes.push_back(resolveTypeName(param.type.value, false));
                         std::vector<llvm::Value*> allArgs = reconcileArgs(opMethod, alloc, {rhsVal}, paramTypes,
-                                                                          {resolveTypeName(getExpressionType((*asn)->value), false)});
+                                                                          {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                         llvm::Value* callResult = builder->CreateCall(opMethod, allArgs, "op_assign_tmp");
                         return callResult;
                     }
@@ -4063,8 +4068,7 @@ llvm::Value* LLVMCompiler::emitUnaryOp(UnaryOpNode* const* unary) {
                     std::vector<llvm::Value*> args = {};
                     if (opMethodName == "operator++" || opMethodName == "operator--")
                         args.push_back(isPostfix ? builder->getTrue() : builder->getFalse());
-                    llvm::Function* opMethod = findMethodOverload(className, opMethodName, args);
-
+                    llvm::Function* opMethod = findMethodOverload(className, opMethodName, args, {"bool"});
                     if (opMethod) {
                         llvm::AllocaInst* temp = createEntryAlloca("temp_unary_this", operandTy);
                         builder->CreateStore(operand, temp);
@@ -4497,7 +4501,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                                 methodCallFromCall(*callPtr, buildMangledName("operator()", genericParamsFromName(funcName))), v))
                             return val;
                     std::vector<std::string> argTypes;
-                    for (auto& arg : call.arg_nodes) { argTypes.push_back(getExpressionType(arg)); }
+                    for (auto& arg : call.arg_nodes) { argTypes.push_back(resolveTypeName(getExpressionType(arg, false), false)); }
                     ClassMethodInfo* info = findMethodInfo(className, "operator()", argTypes);
                     if (!info) {
                         cg_error(get_pos(*callPtr), "no matching operator() overload for class " + className, "QC-O002");
@@ -4505,6 +4509,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                         return nullptr;
                     }
                     MethodCallNode* n = methodCallFromCall(*callPtr, "operator()");
+                    std::vector<std::string> paramTypes;
+                    for (auto& param : info->params) { paramTypes.push_back(resolveTypeName(param.type.value, false)); }
                     auto args = prepareArgs(info, n->args);
                     delete n;
                     bool isVariadic = !info->params.empty() && info->params.back().type.value == "...";
@@ -4517,13 +4523,13 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                         }
                         args.push_back(packVariadicArgs(varVals, argTypes));
                     }
-                    llvm::Function* opMethod = findMethodOverload(className, "operator()", args);
+                    llvm::Function* opMethod = findMethodOverload(className, "operator()", args, argTypes);
                     if (!opMethod) {
                         cg_error(get_pos(*callPtr), "no matching operator() overload for class " + className, "QC-O002");
                         addMethodNotes(className, "operator()", args, get_pos(*callPtr));
                         return nullptr;
                     }
-                    return emitMethodCall(opMethod, v, args, "operator()");
+                    return emitMethodCall(opMethod, v, args, "operator()", argTypes, paramTypes);
                 }
             }
         }
@@ -4666,7 +4672,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     ctorArgs.push_back(arg);
                     i++;
                 }
-                llvm::Function* ctor = findMethodOverload(resolvedName, ctorName, ctorArgs);
+                llvm::Function* ctor = findMethodOverload(resolvedName, ctorName, ctorArgs, arg_types);
                 if (!ctor || !ctorInfo) {
                     cg_error((*varAccess)->var_name_tok.pos, "no matching constructor for " + resolvedName, "QC-S171");
                     addConstructorNotes(resolvedName, ctorArgs, get_pos(*varAccess));
@@ -5659,6 +5665,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 MethodCallNode* n = methodCallFromCall(*callPtr, "operator()");
                 auto args = prepareArgs(info, n->args);
                 delete n;
+                std::vector<std::string> paramTypes;
+                for (auto& param : info->params) { paramTypes.push_back(resolveTypeName(param.type.value, false)); }
                 bool isVariadic = !info->params.empty() && info->params.back().type.value == "...";
                 if (isVariadic) {
                     size_t numFixedParams = info->params.size() - 1;
@@ -5669,13 +5677,13 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     }
                     args.push_back(packVariadicArgs(varVals, argTypes));
                 }
-                llvm::Function* opMethod = findMethodOverload(className, "operator()", args);
+                llvm::Function* opMethod = findMethodOverload(className, "operator()", args, argTypes);
                 if (!opMethod) {
                     cg_error(get_pos(*callPtr), "no matching operator() overload for class " + className, "QC-O002");
                     addMethodNotes(className, "operator()", args, get_pos(&call));
                     return nullptr;
                 }
-                return emitMethodCall(opMethod, v, args, "operator()");
+                return emitMethodCall(opMethod, v, args, "operator()", argTypes, paramTypes);
             }
         }
     }
@@ -5867,7 +5875,8 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
     if (genericiseOrFindClass(ptrTy)) {
         llvm::Value* obj = emitLValue(arrAcc->base, true);
         llvm::Value* idx = emitExpr(arrAcc->indices[0]);
-        llvm::Value* ref = emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx});
+        llvm::Value* ref = emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx},
+                                                   {resolveTypeName(getExpressionType(arrAcc->indices[0], false), false)});
         if (!ref) {
             cg_error(get_pos(arrAcc), ptrTy + " does not have operator[]", "QC-S240");
             addMethodNotes(ptrTy, "operator[]", {idx}, get_pos(arrAcc));
@@ -6349,6 +6358,9 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
     for (auto& arg : (*call)->args) { argTypes.push_back(getExpressionType(arg)); }
     ClassMethodInfo* info = findMethodInfo(targetClass, methodName, argTypes);
     auto args = prepareArgs(info, (*call)->args);
+    std::vector<std::string> paramTypes;
+    if (info)
+        for (auto& param : info->params) { paramTypes.push_back(resolveTypeName(param.type.value, false)); }
     llvm::StructType* VariadicStructTy = llvm::StructType::get(context, {builder->getPtrTy(), builder->getInt32Ty(), builder->getInt32Ty()});
     bool isVariadic = (info && !info->params.empty() && info->params.back().type.value == "...");
     if (isVariadic) {
@@ -6400,7 +6412,7 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
     }
     std::string dispatchClass = targetClass;
     targetClass = resolveVirtualTargetClass(targetClass, methodName, (*call)->args.size());
-    llvm::Function* method = findMethodOverload(targetClass, methodName, args);
+    llvm::Function* method = findMethodOverload(targetClass, methodName, args, argTypes);
     if (!method) return (cg_error((*call)->method_name.pos, "no overload found", "QC-O003"), nullptr);
     auto vtableIt = vtables.find(targetClass);
     auto slotIt = vtableSlotIndex.find(targetClass);
@@ -6416,14 +6428,11 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
             llvm::Value* vptr = builder->CreateLoad(builder->getPtrTy(), vptrField, "vptr");
             llvm::Value* fnPtrAddr = builder->CreateGEP(builder->getPtrTy(), vptr, builder->getInt32(slotIndex), "vtable_slot");
             llvm::Value* fnPtr = builder->CreateLoad(builder->getPtrTy(), fnPtrAddr, "fn_ptr");
-            std::vector<std::string> out;
-            for (const auto& n : (*call)->args) out.push_back(resolveTypeName(getExpressionType(n, false), false));
-            std::vector<llvm::Value*> allArgs = reconcileArgs(method, thisPtr, args, {}, out);
+            std::vector<llvm::Value*> allArgs = reconcileArgs(method, thisPtr, args, paramTypes, argTypes);
             return builder->CreateCall(method->getFunctionType(), fnPtr, allArgs);
         }
     }
-
-    return emitMethodCall(method, thisPtr, args, methodName);
+    return emitMethodCall(method, thisPtr, args, methodName, argTypes, paramTypes);
 }
 llvm::Value* LLVMCompiler::emitFieldAssign(FieldAssignNode* const* fieldAssign) {
     setDebugLocation((*fieldAssign)->getPos());
@@ -6930,33 +6939,6 @@ void LLVMCompiler::emitMultiRet(MultiReturnNode* mret) {
                 if (allocatedTy->isArrayTy()) { val = builder->CreateBitCast(alloc, llvm::PointerType::get(context, 0), "array_ret_ptr"); }
             }
         }
-        if (auto call = std::get_if<CallNode*>(&mret->values[i])) {
-            if (auto varAccess = std::get_if<VarAccessNode*>(&(*call)->node_to_call)) {
-                std::string funcName = (*varAccess)->var_name_tok.value;
-
-                if (classTypes.find(funcName) != classTypes.end()) {
-                    llvm::StructType* classTy = genericiseOrFindClass(funcName);
-
-                    std::vector<llvm::Value*> ctorArgs;
-                    for (auto& argNode : (*call)->arg_nodes) {
-                        llvm::Value* arg = emitExpr(argNode);
-                        if (!arg) return;
-                        ctorArgs.push_back(arg);
-                    }
-
-                    llvm::Function* ctor = findMethodOverload(funcName, funcName, ctorArgs);
-
-                    if (ctor) {
-                        llvm::AllocaInst* retVal = createEntryAlloca("mret_val_" + std::to_string(i), classTy);
-                        std::vector<std::string> out;
-                        for (const auto& n : (*call)->arg_nodes) out.push_back(resolveTypeName(getExpressionType(n, false), false));
-                        std::vector<llvm::Value*> allArgs = reconcileArgs(ctor, retVal, ctorArgs, {}, out);
-                        builder->CreateCall(ctor, allArgs);
-                        val = builder->CreateLoad(classTy, retVal);
-                    }
-                }
-            }
-        }
         if (this->returnsRef(i)) { val = this->emitLValue(mret->values[i]); }
         if (!val) { val = emitExpr(mret->values[i]); }
         if (!val) return;
@@ -7006,14 +6988,15 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
             if (classTypes.find(funcName) != classTypes.end()) {
                 llvm::StructType* classTy = genericiseOrFindClass(funcName);
                 std::vector<llvm::Value*> ctorArgs;
+                std::vector<std::string> arg_types;
                 for (auto& argNode : (*call)->arg_nodes) {
                     llvm::Value* arg = emitExpr(argNode);
                     if (!arg) return;
                     ctorArgs.push_back(arg);
+                    arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false));
                 }
-
                 std::string ctorName = funcName;
-                llvm::Function* ctor = findMethodOverload(funcName, ctorName, ctorArgs);
+                llvm::Function* ctor = findMethodOverload(funcName, ctorName, ctorArgs, arg_types);
 
                 if (ctor) {
                     llvm::AllocaInst* retVal = createEntryAlloca("ret_val", classTy);
@@ -7718,7 +7701,8 @@ void LLVMCompiler::emitArrAssign(ArrayAssignNode* arrAssign) {
     if (genericiseOrFindClass(ptrTy)) {
         llvm::Value* obj = emitLValue(arrAcc->base, true);
         llvm::Value* idx = emitExpr(arrAcc->indices[0]);
-        llvm::Value* ref = emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx});
+        llvm::Value* ref = emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx},
+                                                   {resolveTypeName(getExpressionType(arrAcc->indices[0], false), false)});
         if (!ref) {
             cg_error(get_pos(arrAcc->base), ptrTy + " does not have operator[]", "QC-S240");
             addMethodNotes(ptrTy, "operator[]", {idx}, get_pos(arrAcc->base));
@@ -8850,12 +8834,14 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
                     std::string callName = (*varAccess)->var_name_tok.value;
                     if (callName == info.baseClassName) {
                         std::vector<llvm::Value*> parentArgs;
+                        std::vector<std::string> arg_types;
                         for (auto& argNode : method.parentConstructorCall->arg_nodes) {
                             llvm::Value* arg = emitExpr(argNode);
                             if (!arg) continue;
+                            arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false));
                             parentArgs.push_back(arg);
                         }
-                        llvm::Function* parentCtor = findMethodOverload(info.baseClassName, info.baseClassName, parentArgs);
+                        llvm::Function* parentCtor = findMethodOverload(info.baseClassName, info.baseClassName, parentArgs, arg_types);
                         if (parentCtor) {
                             std::vector<llvm::Value*> allArgs = {currentThis};
                             allArgs.insert(allArgs.end(), parentArgs.begin(), parentArgs.end());
