@@ -72,7 +72,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt update
-          sudo apt install -y cmake ninja-build git curl lsb-release wget software-properties-common gnupg
+          sudo apt install -y cmake ninja-build git curl lsb-release wget software-properties-common gnupg libblake3-dev
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 23
