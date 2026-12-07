@@ -578,8 +578,10 @@ class LLVMCompiler {
     std::unordered_map<std::string, UserTypeInfo> substitutedUnions;
     llvm::Value* currentThis = nullptr;
     std::string currentClassName = "";
+    std::vector<std::vector<StatementsNode*>> errdefersStack = {{}};
     std::vector<std::vector<StatementsNode*>> defersStack = {{}};
 #define defers defersStack.back()
+#define errdefers errdefersStack.back()
     std::string substituteGenerics(const std::string& typeStr) {
         size_t anglePos = typeStr.find('<');
         size_t suffix_start = anglePos;
@@ -694,6 +696,7 @@ class LLVMCompiler {
         }
         if (defersStack.size() <= 1) { scope_labels = {}; }
         defersStack.push_back({});
+        errdefersStack.push_back({});
         localsStack.push_back({});
         arrayTypeStringsStack.push_back({});
         arrayLengthsStack.push_back({});
@@ -835,6 +838,7 @@ class LLVMCompiler {
         builder->CreateCondBr(valueIsError(v), errBB, okBB);
         builder->SetInsertPoint(errBB);
         emitDefersDownTo(0);
+        emitErrdefers();
         if (v->getType() == currentFunction->getReturnType()) {
             builder->CreateRet(v);
         } else {
@@ -883,6 +887,7 @@ class LLVMCompiler {
         auto* currentBlock = builder->GetInsertBlock();
         if (currentBlock && !currentBlock->hasTerminator()) { emitDefersDownTo(defersStack.size()); }
         defersStack.pop_back();
+        errdefersStack.pop_back();
         if (defersStack.size() <= 1) scope_labels = {};
         if (defersStack.size() == 0) {
             all_labels = {};
@@ -1000,6 +1005,26 @@ class LLVMCompiler {
     }
     size_t targetDeferDepth = 0;
     std::vector<size_t> loopStack;
+    bool errdefersExist() {
+        if (errdefersStack.empty()) return false;
+        for (int i = (int)errdefersStack.size() - 1; i >= 0; --i) {
+            auto defersToRun = errdefersStack[i];
+            for (auto it = defersToRun.rbegin(); it != defersToRun.rend(); ++it) {
+                return true;
+            }
+        }
+    }
+    void emitErrdefers() {
+        if (errdefersStack.empty()) return;
+        for (int i = (int)errdefersStack.size() - 1; i >= 0; --i) {
+            auto defersToRun = errdefersStack[i];
+            for (auto it = defersToRun.rbegin(); it != defersToRun.rend(); ++it) {
+                enterScope();
+                emitStmt(*it);
+                exitScope();
+            }
+        }
+    }
     void emitDefersDownTo(size_t targetDepth) {
         if (defersStack.empty()) return;
         int first = std::max(0, (int)targetDepth - 1);
@@ -2642,7 +2667,8 @@ class LLVMCompiler {
             if (genericiseOrFindClass(ptrTy)) {
                 llvm::Value* obj = emitLValue((*arrAcc)->base, true);
                 llvm::Value* idx = emitExpr((*arrAcc)->indices[0]);
-                return emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx}, {resolveTypeName(getExpressionType((*arrAcc)->indices[0], false), false)});
+                return emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx},
+                                               {resolveTypeName(getExpressionType((*arrAcc)->indices[0], false), false)});
             }
             if (fallback) return emitExpr(node);
         }
@@ -2848,8 +2874,8 @@ class LLVMCompiler {
             if (st && arrayLit) {
                 if (!st->isOpaque()) {
                     std::string mangledClassName = st->getName().str();
-                    llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName,
-                                                                           "operator[]=", {srcTy, builder->getInt32Ty()}, {resolveTypeName(getExpressionType(argNode, false), false), "int"});
+                    llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName, "operator[]=", {srcTy, builder->getInt32Ty()},
+                                                                           {resolveTypeName(getExpressionType(argNode, false), false), "int"});
                     if (opMethod) {
                         llvm::Value* hiddenInstance = builder->CreateAlloca(paramTy, nullptr, "arr_lit_tmp");
                         builder->CreateMemSet(hiddenInstance, builder->getInt8(0), module->getDataLayout().getTypeAllocSize(paramTy),
@@ -3406,14 +3432,16 @@ class LLVMCompiler {
             } else if (llvm::StructType* st = llvm::dyn_cast<llvm::StructType>(expected); st && actual->getType()->isArrayTy()) {
                 if (!st->isOpaque() && !st->isLiteral()) {
                     std::string mangledClassName = st->getName().str();
-                    llvm::Function* opMethod = findMethodOverloadFromTypes(
-                        mangledClassName, "operator[]=", {actual->getType(), builder->getInt32Ty()}, {i < paramTypes.size() ? paramTypes[i] : "", "int"});
+                    llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName,
+                                                                           "operator[]=", {actual->getType(), builder->getInt32Ty()},
+                                                                           {i < paramTypes.size() ? paramTypes[i] : "", "int"});
                     if (opMethod) {
                         llvm::Value* hiddenInstance = builder->CreateAlloca(expected, nullptr, "arr_lit_tmp");
                         builder->CreateMemSet(hiddenInstance, builder->getInt8(0), module->getDataLayout().getTypeAllocSize(expected),
                                               llvm::MaybeAlign());
                         emitVirtualOrDirectCall(mangledClassName, "operator[]=", hiddenInstance,
-                                                {actual, builder->getInt32(actual->getType()->getArrayNumElements())}, {i < paramTypes.size() ? paramTypes[i] : "", "int"});
+                                                {actual, builder->getInt32(actual->getType()->getArrayNumElements())},
+                                                {i < paramTypes.size() ? paramTypes[i] : "", "int"});
                         if (expected->isPointerTy()) {
                             reconciled.push_back(hiddenInstance);
                         } else {
@@ -3493,7 +3521,8 @@ class LLVMCompiler {
         }
         return args;
     }
-    llvm::Value* emitMethodCall(llvm::Function* method, llvm::Value* thisPtr, const std::vector<llvm::Value*>& args, const std::string& name, const std::vector<std::string>& argTypes = {}, const std::vector<std::string>& paramTypes = {});
+    llvm::Value* emitMethodCall(llvm::Function* method, llvm::Value* thisPtr, const std::vector<llvm::Value*>& args, const std::string& name,
+                                const std::vector<std::string>& argTypes = {}, const std::vector<std::string>& paramTypes = {});
     std::string resolveVirtualTargetClass(const std::string& declaredClass, const std::string& methodName, size_t argCount) {
         for (auto& m : userTypes[baseTypeName(declaredClass)].classMethods) {
             if (m.name_tok.value == methodName && m.params.size() == argCount) return declaredClass;
@@ -3548,7 +3577,8 @@ class LLVMCompiler {
                 (cleanAct.ends_with("*") || cleanAct.ends_with("[]") || cleanAct == "nullptr")) {
                 return true;
             }
-            if (llvmTypeFor(paramType) && llvmTypeFor(cleanAct) && implicitCastPenalty(llvmTypeFor(paramType), llvmTypeFor(cleanAct), cleanAct) >= 0) {
+            if (llvmTypeFor(paramType) && llvmTypeFor(cleanAct) &&
+                implicitCastPenalty(llvmTypeFor(paramType), llvmTypeFor(cleanAct), cleanAct) >= 0) {
                 return true;
             }
         }
@@ -3572,8 +3602,8 @@ class LLVMCompiler {
         if (llvm::StructType* st = llvm::dyn_cast<llvm::StructType>(expected); actual->isArrayTy() && st) {
             if (!st->isOpaque()) {
                 std::string mangledClassName = st->getName().str();
-                llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName,
-                                                                       "operator[]=", {actual, builder->getInt32Ty()}, {type, "int"});
+                llvm::Function* opMethod = findMethodOverloadFromTypes(mangledClassName, "operator[]=", {actual, builder->getInt32Ty()},
+                                                                       {type, "int"});
                 if (opMethod) { return 1; }
             }
         }
@@ -3745,7 +3775,8 @@ class LLVMCompiler {
                                     bool actPtrOrArr = actual->isPointerTy() || actual->isArrayTy();
                                     if (expPtrOrArr && actPtrOrArr) {
                                         currentScore += 1;
-                                    } else if (int cast = implicitCastPenalty(expected, actual, arg_types.size() > i ? arg_types[i] : ""); cast >= 0) {
+                                    } else if (int cast = implicitCastPenalty(expected, actual, arg_types.size() > i ? arg_types[i] : "");
+                                               cast >= 0) {
                                         currentScore += cast;
                                     } else {
                                         matches = false;
@@ -3820,7 +3851,8 @@ class LLVMCompiler {
 
         return nullptr;
     }
-    llvm::Function* findMethodOverload(const std::string& className, const std::string& methodName, const std::vector<llvm::Value*>& args, const std::vector<std::string>& literalTypes = {}) {
+    llvm::Function* findMethodOverload(const std::string& className, const std::string& methodName, const std::vector<llvm::Value*>& args,
+                                       const std::vector<std::string>& literalTypes = {}) {
         std::vector<llvm::Type*> argTypes;
         for (llvm::Value* arg : args) { argTypes.push_back(arg == nullptr ? nullptr : arg->getType()); }
         return findMethodOverloadFromTypes(className, methodName, argTypes, literalTypes);
@@ -3937,7 +3969,9 @@ class LLVMCompiler {
             return nullptr;
         }
         auto savedDefers = defersStack;
+        auto savedErrdefers = errdefersStack;
         defersStack.clear();
+        errdefersStack.clear();
         auto savedLambdaTypes = lambdaTypes;
         namespaceStack.clear();
         size_t nsSep = specializedName.rfind("::");
@@ -3952,6 +3986,7 @@ class LLVMCompiler {
         llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
+        if (!fnTy) { return nullptr; }
         llvm::Function* fn = module->getFunction(specializedName);
         if (!fn) fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, specializedName, module);
         size_t paramIdx = 0;
@@ -4050,7 +4085,9 @@ class LLVMCompiler {
                                                                 *funcDefFromClassMethod(method, className, "_"));
                 llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                 if (!layerFunc) { layerFunc = llvm::Function::Create(fnTy, linkage, layerName, module); }
-                auto savedDefers = defersStack;
+                auto savedDefers2 = defersStack;
+                auto savedErrdefers2 = errdefersStack;
+                errdefersStack.clear();
                 defersStack.clear();
                 llvm::DISubprogram* oldSubprogram = currentSubprogram;
                 llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
@@ -4120,13 +4157,15 @@ class LLVMCompiler {
                 currentThis = prevThis;
                 functions.erase("proceed");
                 exitScope();
-                defersStack = savedDefers;
+                defersStack = savedDefers2;
+                errdefersStack = savedErrdefers2;
                 currentTarget = layerFunc;
                 currentSubprogram = oldSubprogram;
                 builder->SetCurrentDebugLocation(oldDebugLoc);
             }
         }
         defersStack = savedDefers;
+        errdefersStack = savedErrdefers;
         lambdaTypes = savedLambdaTypes;
         namespaceStack = savedNamespaceStack;
         currentFunction = savedFunction;
@@ -4170,6 +4209,8 @@ class LLVMCompiler {
         }
         auto savedDefers = defersStack;
         defersStack.clear();
+        auto savedErrdefers = errdefersStack;
+        errdefersStack.clear();
         auto savedLambdaTypes = lambdaTypes;
         llvm::Value* savedThis = currentThis;
         std::string savedClassName = currentClassName;
@@ -4197,6 +4238,7 @@ class LLVMCompiler {
         if (nsSep != std::string::npos) { namespaceStack = {specializedName.substr(0, nsSep)}; }
         enterScope();
         llvm::FunctionType* fnTy = llvmFuncTypeFor(funcDef->return_types, funcDef->params);
+        if (!fnTy) { return nullptr; }
         llvm::Function* fn = module->getFunction(specializedName);
         if (!fn) fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, specializedName, module);
         if (funcDef->is_volatile) {
@@ -4296,6 +4338,7 @@ class LLVMCompiler {
             }
         }
         exitScope();
+        errdefersStack = savedErrdefers;
         defersStack = savedDefers;
         lambdaTypes = savedLambdaTypes;
         currentSubprogram = oldSubprogram;
@@ -4688,6 +4731,7 @@ class LLVMCompiler {
                                         llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                                         if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                                         auto savedDefers = defersStack;
+                                        auto savedErrdefers = errdefersStack;
                                         llvm::DISubprogram* oldSubprogram = currentSubprogram;
                                         llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                                         if (config.debug_symbols) {
@@ -4695,6 +4739,7 @@ class LLVMCompiler {
                                             setDebugLocation(proofMethod.name_tok.pos);
                                         }
                                         defersStack.clear();
+                                        errdefersStack.clear();
                                         enterScope();
                                         llvm::IRBuilderBase::InsertPointGuard guard(*builder);
                                         auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
@@ -4763,6 +4808,7 @@ class LLVMCompiler {
                                         builder->SetCurrentDebugLocation(oldDebugLoc);
                                         exitScope();
                                         defersStack = savedDefers;
+                                        errdefersStack = savedErrdefers;
                                         currentTarget = layerFunc;
                                     }
                                 }
@@ -4925,6 +4971,7 @@ class LLVMCompiler {
                                                 llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                                                 if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                                                 auto savedDefers = defersStack;
+                                                auto savedErrdefers = errdefersStack;
                                                 llvm::DISubprogram* oldSubprogram = currentSubprogram;
                                                 llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                                                 if (config.debug_symbols) {
@@ -4932,6 +4979,7 @@ class LLVMCompiler {
                                                     setDebugLocation(concreteMethod.name_tok.pos);
                                                 }
                                                 defersStack.clear();
+                                                errdefersStack.clear();
                                                 enterScope();
                                                 llvm::IRBuilderBase::InsertPointGuard guard(*builder);
                                                 auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
@@ -5004,6 +5052,7 @@ class LLVMCompiler {
                                                 builder->SetCurrentDebugLocation(oldDebugLoc);
                                                 exitScope();
                                                 defersStack = savedDefers;
+                                                errdefersStack = savedErrdefers;
                                                 currentTarget = layerFunc;
                                             }
                                         }
@@ -5300,6 +5349,7 @@ class LLVMCompiler {
                                         llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                                         if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                                         auto savedDefers = defersStack;
+                                        auto savedErrdefers = errdefersStack;
                                         llvm::DISubprogram* oldSubprogram = currentSubprogram;
                                         llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                                         if (config.debug_symbols) {
@@ -5307,6 +5357,7 @@ class LLVMCompiler {
                                             setDebugLocation(proofMethod.name_tok.pos);
                                         }
                                         defersStack.clear();
+                                        errdefersStack.clear();
                                         enterScope();
                                         llvm::IRBuilderBase::InsertPointGuard guard(*builder);
                                         auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
@@ -5375,6 +5426,7 @@ class LLVMCompiler {
                                         builder->SetCurrentDebugLocation(oldDebugLoc);
                                         exitScope();
                                         defersStack = savedDefers;
+                                        errdefersStack = savedErrdefers;
                                         currentTarget = layerFunc;
                                     }
                                 }
@@ -5533,6 +5585,7 @@ class LLVMCompiler {
                                                     llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                                                     if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                                                     auto savedDefers = defersStack;
+                                                    auto savedErrdefers = errdefersStack;
                                                     llvm::DISubprogram* oldSubprogram = currentSubprogram;
                                                     llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                                                     if (config.debug_symbols) {
@@ -5540,6 +5593,7 @@ class LLVMCompiler {
                                                         setDebugLocation(concreteMethod.name_tok.pos);
                                                     }
                                                     defersStack.clear();
+                                                    errdefersStack.clear();
                                                     enterScope();
                                                     llvm::IRBuilderBase::InsertPointGuard guard(*builder);
                                                     auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
@@ -5613,6 +5667,7 @@ class LLVMCompiler {
                                                     builder->SetCurrentDebugLocation(oldDebugLoc);
                                                     exitScope();
                                                     defersStack = savedDefers;
+                                                    errdefersStack = savedErrdefers;
                                                     currentTarget = layerFunc;
                                                 }
                                             }

@@ -443,10 +443,9 @@ class ModifierNode {
 class DeferNode {
   public:
     StatementsNode* block;
-    Token catch_name;
     bool is_err;
     Position getPos() { return get_pos(block); }
-    DeferNode(StatementsNode* block, Token catch_name, bool is_err) : block(block), catch_name(catch_name), is_err(is_err) {}
+    DeferNode(StatementsNode* block, bool is_err) : block(block), is_err(is_err) {}
     std::string print() const;
 };
 

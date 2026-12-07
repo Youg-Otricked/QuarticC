@@ -805,15 +805,9 @@ Prs Parser::defer_expr(bool is_err) {
         return res.to_prs();
     }
     this->advance();
-    Token catch_name;
-    if (is_err && this->current_tok.type == TokenType::LPAREN) {
-        this->advance();
-        if (this->current_tok.type == TokenType::IDENTIFIER) catch_name = this->current_tok;
-        if (this->current_tok.type == TokenType::RPAREN) this->advance();
-    }
     StatementsNode* deferBlock;
     if (!parse_block_into(deferBlock, res)) return res.to_prs();
-    auto defernode = new DeferNode(deferBlock, catch_name, is_err);
+    auto defernode = new DeferNode(deferBlock, is_err);
     return res.success(defernode);
 }
 
@@ -3632,6 +3626,12 @@ Prs Parser::statement() {
         }
         this->advance();
         return res.success(node);
+    }
+    if (tok.type == TokenType::KEYWORD && tok.value == "try") {
+        Prs result = this->try_stmt();
+        if (this->current_tok.type != TokenType::SEMICOLON) return new MissingSemicolonError(this->current_tok.pos);
+        this->advance();
+        return result;
     }
     if (tok.type == TokenType::KEYWORD && tok.value == "return") { return this->return_stmt(); }
     if (tok.type == TokenType::KEYWORD && tok.value == "break") {

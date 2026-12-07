@@ -835,6 +835,7 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                 llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                 if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                 auto savedDefers = defersStack;
+                auto savedErrdefers = errdefersStack;
                 llvm::DISubprogram* oldSubprogram = currentSubprogram;
                 llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                 if (config.debug_symbols) {
@@ -842,6 +843,7 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                     setDebugLocation(method.name_tok.pos);
                 }
                 defersStack.clear();
+                errdefersStack.clear();
                 enterScope();
                 llvm::IRBuilderBase::InsertPointGuard guard(*builder);
                 auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
@@ -907,6 +909,7 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                 builder->SetCurrentDebugLocation(oldDebugLoc);
                 exitScope();
                 defersStack = savedDefers;
+                errdefersStack = savedErrdefers;
                 currentTarget = layerFunc;
             }
         }
@@ -3050,8 +3053,8 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     std::vector<std::string> arg_types;
                     for (auto& argNode : (*call)->arg_nodes) { arg_types.push_back(resolveTypeName(getExpressionType(argNode, false), false)); }
                     if (rhs->getType() != classTy) {
-                        if (llvm::Function* ctor = findMethodOverload(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1),
-                                                                      {rhs}, arg_types)) {
+                        if (llvm::Function* ctor = findMethodOverload(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1), {rhs},
+                                                                      arg_types)) {
                             ClassMethodInfo* ctorInfo = findMethodInfo(qcType, baseTypeName(qcType).substr(baseTypeName(qcType).rfind(':') + 1),
                                                                        arg_types);
                             std::vector<std::string> paramTypes;
@@ -3742,7 +3745,8 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                         }
                     }
                     std::vector<llvm::Value*> args = {rhsVal};
-                    llvm::Function* opMethod = findMethodOverload(className, "operator=", args, {resolveTypeName(getExpressionType((*asn)->value, false), false)});
+                    llvm::Function* opMethod = findMethodOverload(className, "operator=", args,
+                                                                  {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                     if (opMethod) {
                         llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
                         if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
@@ -3781,7 +3785,8 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 std::string className = structTy->getName().str();
                 if (genericiseOrFindClass(className)) {
                     std::vector<llvm::Value*> args = {rhsVal};
-                    llvm::Function* opMethod = findMethodOverload(className, getCombinationalOperatorMethodName((*asn)->op_tok.type), args, {resolveTypeName(getExpressionType((*asn)->value, false), false)});
+                    llvm::Function* opMethod = findMethodOverload(className, getCombinationalOperatorMethodName((*asn)->op_tok.type), args,
+                                                                  {resolveTypeName(getExpressionType((*asn)->value, false), false)});
                     if (opMethod) {
                         llvm::Type* expectedRhsTy = opMethod->getFunctionType()->getParamType(1);
                         if (expectedRhsTy->isStructTy() && rhsVal->getType()->isPointerTy()) {
@@ -6732,6 +6737,8 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
             llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
             if (config.debug_symbols) { setupDebugFunction(layerFunc, fn.name_tok ? fn.name_tok->value : layerName, fn.getPos()); }
             auto savedDefers = defersStack;
+            auto savedErrdefers = errdefersStack;
+            errdefersStack.clear();
             defersStack.clear();
             enterScope();
             llvm::IRBuilderBase::InsertPointGuard guard(*builder);
@@ -6784,6 +6791,7 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
             currentFunction = oldFunction;
             functions.erase("proceed");
             exitScope();
+            errdefersStack = savedErrdefers;
             defersStack = savedDefers;
             currentTarget = layerFunc;
             currentSubprogram = oldSubprogram;
@@ -6831,6 +6839,8 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
     func->setLinkage(llvm::Function::WeakODRLinkage);
     auto savedDefers = defersStack;
     defersStack.clear();
+    auto savedErrdefers = errdefersStack;
+    errdefersStack.clear();
     enterScope();
     auto savedLambdaTypes = lambdaTypes;
     llvm::IRBuilderBase::InsertPointGuard guard(*builder);
@@ -6905,6 +6915,7 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
     functions[name] = func;
     lambdaTypes = savedLambdaTypes;
     exitScope();
+    errdefersStack = savedErrdefers;
     defersStack = savedDefers;
     currentSubprogram = oldSubprogram;
     builder->SetCurrentDebugLocation(oldDebugLoc);
@@ -6957,6 +6968,7 @@ void LLVMCompiler::emitMultiRet(MultiReturnNode* mret) {
                 unionVal = builder->CreateInsertValue(unionVal, builder->getInt32(tag), 0);
                 unionVal = storeUnionPayload(val, unionVal, llvm::cast<llvm::StructType>(destTy));
                 srcTy = destTy;
+                if (tag != 0) emitErrdefers();
                 break;
             }
         }
@@ -7038,27 +7050,16 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
     }
     llvm::Type* srcTy = v->getType();
     for (auto& [unionName, unionTy] : unionTypes) {
-        if (srcTy == unionTy && !isUnionType(destTy)) {
-            llvm::Value* dataPtr = builder->CreateExtractValue(v, 1, "union_data");
-            if (destTy->isPointerTy()) {
-                v = builder->CreateBitCast(dataPtr, destTy);
-            } else {
-                llvm::Value* typedPtr = builder->CreateBitCast(dataPtr, llvm::PointerType::get(context, 0));
-                v = builder->CreateLoad(destTy, typedPtr);
-            }
-            srcTy = destTy;
-            break;
-        }
         if (!isUnionType(srcTy) && destTy == unionTy) {
             int tag = findUnionVariantTag(unionName, ret->value, v);
             if (tag == -1) {
                 cg_error(ret->pos, "return value doesn't match union variant", "QC-S263");
                 return;
             }
-
             llvm::Value* unionVal = llvm::ConstantAggregateZero::get(unionTy);
             unionVal = builder->CreateInsertValue(unionVal, builder->getInt32(tag), 0);
             unionVal = storeUnionPayload(v, unionVal, unionTy);
+            if (tag != 0) { emitErrdefers(); }
             builder->CreateRet(unionVal);
             return;
         }
@@ -7068,6 +7069,18 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
         if (!v) {
             cg_error(get_pos(ret), "cannot implicitly cast this type to function return type");
             return;
+        }
+    }
+    if (isUnionType(destTy)) {
+        if (errdefersExist()) {
+            llvm::Value *cond = builder->CreateICmpNE(builder->CreateExtractValue(v, 0), builder->getInt32(0));
+            llvm::BasicBlock *bad = llvm::BasicBlock::Create(context, "errdefer.err", currentFunction);
+            llvm::BasicBlock *ok = llvm::BasicBlock::Create(context, "errdefer.ok", currentFunction);
+            builder->CreateCondBr(cond, bad, ok);
+            builder->SetInsertPoint(bad);
+            emitErrdefers();
+            builder->CreateBr(ok);
+            builder->SetInsertPoint(ok);
         }
     }
     builder->CreateRet(v);
@@ -8282,6 +8295,8 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
     func->setLinkage(llvm::Function::WeakODRLinkage);
     auto savedDefers = defersStack;
     defersStack.clear();
+    auto savedErrdefers = errdefersStack;
+    errdefersStack.clear();
     enterScope();
     auto savedLambdaTypes = lambdaTypes;
     llvm::IRBuilderBase::InsertPointGuard guard(*builder);
@@ -8313,6 +8328,7 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
                 currentFunction = oldFunction;
                 lambdaTypes = savedLambdaTypes;
                 exitScope();
+                errdefersStack = savedErrdefers;
                 defersStack = savedDefers;
                 currentSubprogram = oldSubprogram;
                 builder->SetCurrentDebugLocation(oldDebugLoc);
@@ -8331,6 +8347,7 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
             currentFunction = oldFunction;
             lambdaTypes = savedLambdaTypes;
             exitScope();
+            errdefersStack = savedErrdefers;
             defersStack = savedDefers;
             currentSubprogram = oldSubprogram;
             builder->SetCurrentDebugLocation(oldDebugLoc);
@@ -8363,6 +8380,7 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
                 currentFunction = oldFunction;
                 lambdaTypes = savedLambdaTypes;
                 exitScope();
+                errdefersStack = savedErrdefers;
                 defersStack = savedDefers;
                 currentSubprogram = oldSubprogram;
                 builder->SetCurrentDebugLocation(oldDebugLoc);
@@ -8376,6 +8394,7 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
                 currentFunction = oldFunction;
                 lambdaTypes = savedLambdaTypes;
                 exitScope();
+                errdefersStack = savedErrdefers;
                 defersStack = savedDefers;
                 currentSubprogram = oldSubprogram;
                 builder->SetCurrentDebugLocation(oldDebugLoc);
@@ -8392,6 +8411,7 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
     currentFunction = oldFunction;
     lambdaTypes = savedLambdaTypes;
     exitScope();
+    errdefersStack = savedErrdefers;
     defersStack = savedDefers;
     currentSubprogram = oldSubprogram;
     builder->SetCurrentDebugLocation(oldDebugLoc);
@@ -8508,7 +8528,10 @@ void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
         namespaceStack.pop_back();
         return;
     } else if (auto defer = safe_get<DeferNode>(node)) {
-        defers.push_back(defer->block);
+        if (defer->is_err) {
+            errdefers.push_back(defer->block);
+        } else
+            defers.push_back(defer->block);
         return;
     } else if (auto match_node = safe_get<MatchNode>(node)) {
         llvm::Value* out = emitMatch(match_node);
@@ -8883,6 +8906,8 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
                     if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                     auto savedDefers = defersStack;
                     defersStack.clear();
+                    auto savedErrdefers = errdefersStack;
+                    errdefersStack.clear();
                     llvm::DISubprogram* oldSubprogram = currentSubprogram;
                     llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                     if (config.debug_symbols) {
@@ -8955,6 +8980,7 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
                     currentThis = prevThis;
                     functions.erase("proceed");
                     exitScope();
+                    errdefersStack = savedErrdefers;
                     defersStack = savedDefers;
                     currentTarget = layerFunc;
                 }
