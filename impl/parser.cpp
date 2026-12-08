@@ -25,6 +25,16 @@ Parser::Parser(std::vector<Token> tokens, std::unordered_map<std::string, UserTy
     this->tokens = tokens;
     if (this->tokens.size() > index) { this->current_tok = this->tokens[index]; }
 }
+Token Parser::unadvance() {
+    Position last_pos = this->current_tok.pos;
+
+    if (index - 1 < tokens.size()) {
+        this->current_tok = tokens[--index];
+    } else {
+        this->current_tok = Token(TokenType::EOFT, "", last_pos);
+    }
+    return this->current_tok;
+}
 Token Parser::advance() {
     Position last_pos = this->current_tok.pos;
 
@@ -3027,6 +3037,7 @@ Prs Parser::comparison() {
         AnyNode stmt = res.reg(this->statement());
         if (res.error) return res.to_prs();
         auto node = new CatchNode(left, op_tok.pos, catch_name, stmt);
+        if (unpeek().type == TokenType::SEMICOLON) this->unadvance();
         return res.success(node);
     }
     if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "proved_by" ||

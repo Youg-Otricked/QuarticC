@@ -879,7 +879,7 @@ class LLVMCompiler {
         std::string unionName = "";
         if (isUnionType(v->getType(), &unionName)) {
             llvm::Value* newV = builder->CreateExtractValue(v, 1);
-            v = extractArrayAsValue(newV, llvmTypeFor(userTypes.at(resolveTypeName(unionName)).members[0].type));
+            v = extractArrayAsValue(newV, llvmTypeFor(genericiseOrFindUnion(resolveTypeName(unionName, false)).members[0].type));
         }
         return v;
     }
@@ -6378,6 +6378,7 @@ class LLVMCompiler {
     [[gnu::noinline]]
     llvm::Value* emitFieldAssign(FieldAssignNode* const* fieldAssign);
     llvm::Value* extractArrayAsValue(llvm::Value* raw, llvm::Type* ty) {
+        if (!ty) return nullptr;
         llvm::AllocaInst* rawAlloc = createEntryAlloca("array_raw", raw->getType());
         builder->CreateStore(raw, rawAlloc);
         llvm::AllocaInst* alloc = createEntryAlloca("array_cpy", ty);

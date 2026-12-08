@@ -93,6 +93,11 @@ class Parser {
         }
         return base;
     }
+    Token unpeek(int offset = 1) {
+        size_t peek_idx = this->index - offset;
+        if (peek_idx < this->tokens.size()) { return this->tokens[peek_idx]; }
+        return this->current_tok;
+    }
     Token peek(int offset = 1) {
         size_t peek_idx = this->index + offset;
         if (peek_idx < this->tokens.size()) { return this->tokens[peek_idx]; }
@@ -162,7 +167,7 @@ class Parser {
 
         return false;
     }
-
+    Token unadvance();
     Token advance();
     Prs factor();
     Prs term();
