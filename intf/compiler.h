@@ -1009,9 +1009,7 @@ class LLVMCompiler {
         if (errdefersStack.empty()) return false;
         for (int i = (int)errdefersStack.size() - 1; i >= 0; --i) {
             auto defersToRun = errdefersStack[i];
-            for (auto it = defersToRun.rbegin(); it != defersToRun.rend(); ++it) {
-                return true;
-            }
+            for (auto it = defersToRun.rbegin(); it != defersToRun.rend(); ++it) { return true; }
         }
     }
     void emitErrdefers() {
@@ -1957,6 +1955,33 @@ class LLVMCompiler {
         bool lhsUnsigned = is_unsigned_type(lhsTypeString);
         bool rhsUnsigned = is_unsigned_type(rhsTypeString);
         llvm::Type* srcTy = rhs->getType();
+        if (destTy->isArrayTy() && rhs->hasName()) {
+            if (auto* global = llvm::dyn_cast<llvm::GlobalVariable>(rhs)) {
+                if (global->getValueType()->isArrayTy()) {
+                    auto* srcArrTy = llvm::cast<llvm::ArrayType>(global->getValueType());
+                    auto* destArrTy = llvm::cast<llvm::ArrayType>(destTy);
+                    auto srcLen = srcArrTy->getNumElements();
+                    auto destLen = destArrTy->getNumElements();
+                    if (srcArrTy->getArrayElementType() != destArrTy->getArrayElementType()) {
+                        cg_error(pos, "array element type mismatch in assignment", "QC-T032");
+                        return nullptr;
+                    }
+                    if (srcLen > destLen) {
+                        cg_error(pos, "source array is larger than destination array", "QC-S148");
+                        return nullptr;
+                    }
+                    auto* dst = createEntryAlloca("array_copy", destArrTy);
+                    auto bytes = module->getDataLayout().getTypeAllocSize(srcArrTy);
+                    builder->CreateMemCpyInline(dst, llvm::MaybeAlign(), global, llvm::MaybeAlign(), builder->getInt64(bytes));
+                    if (destLen > srcLen) {
+                        builder->CreateMemSetInline(builder->CreateGEP(destArrTy, dst, {builder->getInt32(0), builder->getInt32(srcLen)}),
+                                                    llvm::MaybeAlign(), builder->getInt8(0),
+                                                    builder->getInt64(module->getDataLayout().getTypeAllocSize(destArrTy) - bytes));
+                    }
+                    return builder->CreateLoad(destArrTy, dst);
+                }
+            }
+        }
         if (srcTy != destTy) {
             if (srcTy->isPointerTy() && !destTy->isPointerTy() && rhsTypeString.ends_with("&")) {
                 rhsTypeString.pop_back();
@@ -1974,10 +1999,6 @@ class LLVMCompiler {
                 rhs = llvm::ConstantExpr::getIntToPtr(llvm::cast<llvm::Constant>(rhs), destTy);
             } else if (srcTy->isArrayTy() && destTy->isPointerTy()) {
                 rhs = this->decayArrayToPointer(rhs);
-            } else if (srcTy->isPointerTy() && destTy->isArrayTy()) {
-                auto* arr_alloca = builder->CreateAlloca(srcTy);
-                builder->CreateStore(rhs, arr_alloca);
-                rhs = builder->CreateGEP(srcTy, arr_alloca, {builder->getInt32(0), builder->getInt32(0)});
             } else if (srcTy->isArrayTy() && destTy->isArrayTy()) {
                 auto* srcArrTy = llvm::cast<llvm::ArrayType>(srcTy);
                 auto* destArrTy = llvm::cast<llvm::ArrayType>(destTy);
