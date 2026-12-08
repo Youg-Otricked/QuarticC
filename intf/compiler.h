@@ -1011,6 +1011,7 @@ class LLVMCompiler {
             auto defersToRun = errdefersStack[i];
             for (auto it = defersToRun.rbegin(); it != defersToRun.rend(); ++it) { return true; }
         }
+        return false;
     }
     void emitErrdefers() {
         if (errdefersStack.empty()) return;
