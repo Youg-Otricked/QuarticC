@@ -42,6 +42,14 @@ namespace Optional {
             output = this->data;
             return true;
         }
+        /// @name safeGetPtr
+        /// @param output A reference to a pointer to T that is stored the address of the optional value.
+        /// @summary Returns false if there is no value stored, and otherwise sets output to the address of data & returns true.
+        bool safeGetPtr(T*& output) {
+            if (!this->has_value) return false;
+            output = &this->data;
+            return true;
+        }
         /// @name setValue
         /// @param val A reference to T
         /// @summary Stores val in data & sets has_value to true.

@@ -76,7 +76,7 @@ static std::string find_c_header(const std::string& relative_guess, const std::s
     }
     return relative_guess;
 }
-bool first_pass = true;
+static bool first_pass = true;
 static bool is_quote(const std::string& s, size_t i) {
     if (s[i] != '"') return false;
     size_t b = 0;
@@ -162,7 +162,14 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
     std::function<void()> eSkipWs = [&]() {
         while (epos < estr.size() && std::isspace((unsigned char)estr[epos])) epos++;
     };
-    std::function<long long()> eOr, eAnd, eEq, eRel, eAdd, eMul, eUnary, ePrim;
+    std::function<long long()> eOr;
+    std::function<long long()> eAnd;
+    std::function<long long()> eEq;
+    std::function<long long()> eRel;
+    std::function<long long()> eAdd;
+    std::function<long long()> eMul;
+    std::function<long long()> eUnary;
+    std::function<long long()> ePrim;
     ePrim = [&]() -> long long {
         eSkipWs();
         if (epos < estr.size() && estr[epos] == '(') {
@@ -641,7 +648,8 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
             pos++;
         }
     }
-    std::unordered_set<std::string> emitted, skipped;
+    std::unordered_set<std::string> emitted;
+    std::unordered_set<std::string> skipped;
     std::vector<std::string> translated;
     translated.reserve(to_c_include.size());
 #ifndef __EMSCRIPTEN__

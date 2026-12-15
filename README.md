@@ -3,23 +3,25 @@
 ### The 4th Evolution of C
 
 ```qc
+#include <stdint.h>
+#include <stdio.h>
 struct Register {
-    volatile addr_t value;
+    volatile uint64_t value; 
 };
-
 int main() {
-    volatile addr_t *p = `mapped_ptr(0xB8000);
-    *p = 0x0543056305690574;
-    *(p + 1) = 0x0572056105750551;
-
+    volatile uint64_t *p = `mapped_ptr(0xB8000 as uintptr_t);
+    *p = 0x05'43'05'63'05'69'05'74uz;
+    *(p + 1) = 0x05'72'05'61'05'75'05'51uz;
     Register *reg = `malloc(sizeof Register);
+    if (!reg) return 1;
     defer `free(reg);
     *reg = Register{};
-    reg->value = 0xdeadbeefdeadbeef;
-
-    return reg->value == 0xdeadbeefdeadbeef ? 0 : 1;
+    reg->value = 0xde'ad'be'ef'de'ad'be'efuz;
+    printf("Register @ %p = 0x%llx\n", reg, reg->value);
+    return reg->value == 0xde'ad'be'ef'de'ad'be'efuz ? 0 : 1;
 }
 ```
+>  On a hosted OS with virtual memory, dereferencing 0xB8000 (the physical VGA text buffer) will segfault.
 
 Book is [here](https://youg-otricked.github.io/QCBook/).
 

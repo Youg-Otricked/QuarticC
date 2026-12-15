@@ -1,6 +1,6 @@
 #include "token.h"
-#include <cctype>
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 SourceManager& SourceManager::instance() {
     static SourceManager sm;
@@ -27,7 +27,7 @@ uint32_t SourceManager::add_file(std::string filepath, std::string text) {
 }
 std::string SourceManager::get_file_name(uint32_t id) const {
     if (id == Position::INVALID_FILE_ID) return "<scratch>";
-    return id_rev_map.at(id); 
+    return id_rev_map.at(id);
 }
 uint64_t SourceManager::get_file_line_count(uint32_t id) const {
     if (id == Position::INVALID_FILE_ID) return ~0ull;
@@ -170,8 +170,21 @@ TokenType stringToTokenType(const std::string& str) {
                                                                             {"KEYWORD", TokenType::KEYWORD},
                                                                             {"EQ", TokenType::EQ},
                                                                             {"EOFT", TokenType::EOFT},
-                                                                            {"ARROW", TokenType::ARROW}};
-
+                                                                            {"ARROW", TokenType::ARROW},
+                                                                            {"WRAP_MINUS", TokenType::WRAP_MINUS},
+                                                                            {"WRAP_PLUS", TokenType::WRAP_PLUS},
+                                                                            {"WRAP_MUL", TokenType::WRAP_MUL},
+                                                                            {"WRAP_PLUS_EQ", TokenType::WRAP_PLUS_EQ},
+                                                                            {"WRAP_MINUS_EQ", TokenType::WRAP_MINUS_EQ},
+                                                                            {"WRAP_MUL_EQ", TokenType::WRAP_MUL_EQ},
+                                                                            {"SAT_PLUS", TokenType::SAT_PLUS},
+                                                                            {"SAT_MINUS", TokenType::SAT_MINUS},
+                                                                            {"SAT_MUL", TokenType::SAT_MUL},
+                                                                            {"SAT_LSH", TokenType::SAT_LSH},
+                                                                            {"SAT_PLUS_EQ", TokenType::SAT_PLUS_EQ},
+                                                                            {"SAT_MINUS_EQ", TokenType::SAT_MINUS_EQ},
+                                                                            {"SAT_MUL_EQ", TokenType::SAT_MUL_EQ},
+                                                                            {"SAT_LSH_EQ", TokenType::SAT_LSH_EQ}};
     auto it = stringToEnum.find(upperStr);
     if (it != stringToEnum.end()) return it->second;
     throw std::invalid_argument("Unknown TokenType string: " + str);
@@ -246,7 +259,6 @@ std::string get_token_name(TokenType tok) {
     case TokenType::SEMICOLON: return ";";
     case TokenType::ARROW: return "->";
     case TokenType::AMPERSAND: return "&";
-    case TokenType::STAR: return "*";
     case TokenType::SCOPE: return "::";
     case TokenType::LSHIFT: return "<<";
     case TokenType::RSHIFT: return "|>";
@@ -268,6 +280,20 @@ std::string get_token_name(TokenType tok) {
     case TokenType::BIT_X_EQ: return "$=";
     case TokenType::BIT_A_EQ: return "&=";
     case TokenType::BIT_O_EQ: return "|=";
+    case TokenType::WRAP_MINUS: return "-%";
+    case TokenType::WRAP_PLUS: return "+%";
+    case TokenType::WRAP_MUL: return "*%";
+    case TokenType::WRAP_PLUS_EQ: return "+%=";
+    case TokenType::WRAP_MINUS_EQ: return "-%=";
+    case TokenType::WRAP_MUL_EQ: return "*%=";
+    case TokenType::SAT_PLUS: return "+|";
+    case TokenType::SAT_MINUS: return "-|";
+    case TokenType::SAT_MUL: return "*|";
+    case TokenType::SAT_LSH: return "<<|";
+    case TokenType::SAT_PLUS_EQ: return "+|=";
+    case TokenType::SAT_MINUS_EQ: return "-|=";
+    case TokenType::SAT_MUL_EQ: return "*|=";
+    case TokenType::SAT_LSH_EQ: return "<<|=";
     default: return "<unknown token>";
     }
 

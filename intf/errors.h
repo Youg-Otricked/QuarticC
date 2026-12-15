@@ -11,6 +11,10 @@ class Error {
     virtual std::string as_string();
     virtual ~Error() = default;
 };
+class ZigTranslateError : public Error {
+  public:
+    ZigTranslateError(std::string details) : Error("zig translation error:", details, Position(Position::INVALID_FILE_ID, 0, 0, 0)) {}
+};
 class CTranslateError : public Error {
   public:
     CTranslateError(std::string details) : Error("c translation error:", details, Position(Position::INVALID_FILE_ID, 0, 0, 0)) {}

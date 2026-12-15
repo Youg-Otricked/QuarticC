@@ -655,7 +655,7 @@ class LLVMCompiler {
     std::vector<std::unordered_map<std::string, llvm::AllocaInst*>> localsStack;
     std::vector<std::unordered_map<std::string, bool>> volatileVarsStack;
     std::unordered_map<std::string, llvm::FunctionType*> lambdaTypes;
-    int findUnionVariantTag(const std::string& unionName, AnyNode& valueNode, llvm::Value* val);
+    int findUnionVariantTag(const std::string& unionName, llvm::Value* val);
     std::map<std::string, llvm::Function*> specializedFunctions;
     template <typename MapType> bool foundInStack(const std::vector<MapType>& stack, const std::string& key) {
         if (stack.empty()) return false;
@@ -841,6 +841,8 @@ class LLVMCompiler {
         emitErrdefers();
         if (v->getType() == currentFunction->getReturnType()) {
             builder->CreateRet(v);
+        } else if (currentFunction->getReturnType()->isVoidTy()) {
+            builder->CreateRetVoid();
         } else {
             std::string retUnionName = "";
             isUnionType(currentFunction->getReturnType(), &retUnionName);
@@ -1140,7 +1142,7 @@ class LLVMCompiler {
             if (leftType == "double" || rightType == "double") return "double";
             if (leftType == "float" || rightType == "float") return "float";
             return leftType;
-        } else if (auto strNode = std::get_if<StringNode>(&node)) {
+        } else if (std::holds_alternative<StringNode>(node)) {
             return "char*";
         } else if (auto numNode = std::get_if<NumberNode>(&node)) {
             switch (numNode->tok.type) {
@@ -1155,11 +1157,11 @@ class LLVMCompiler {
             case TokenType::NIBBLE: return "nibble";
             default: break;
             }
-        } else if (auto boolNode = std::get_if<BoolNode>(&node)) {
+        } else if (std::holds_alternative<BoolNode>(node)) {
             return "bool";
-        } else if (auto charNode = std::get_if<CharNode>(&node)) {
+        } else if (std::holds_alternative<CharNode>(node)) {
             return "char";
-        } else if (auto qboolNode = std::get_if<QBoolNode>(&node)) {
+        } else if (std::holds_alternative<QBoolNode>(node)) {
             return "qbool";
         } else if (auto varAcc = std::get_if<VarAccessNode*>(&node)) {
             std::string varName = (*varAcc)->var_name_tok.value;
@@ -1495,7 +1497,7 @@ class LLVMCompiler {
                         return substituteGenerics(ret);
                     }
                 }
-                if (funcName == "`has_mehod" || funcName == "`has_field") return "bool";
+                if (funcName == "`has_method" || funcName == "`has_field") return "bool";
                 if (funcName == "`panic") return "void";
             }
             return "unknown";
@@ -2849,7 +2851,7 @@ class LLVMCompiler {
             }
 
             if (!isUnionType(srcTy) && paramTy == unionTy) {
-                int tag = findUnionVariantTag(unionName, argNode, v);
+                int tag = findUnionVariantTag(unionName, v);
                 if (tag == -1) {
                     cg_error(get_pos(argNode), "argument doesn't match union variant for " + unionName + " parameter " + std::to_string(argIndex),
                              "QC-S305");
@@ -3206,11 +3208,13 @@ class LLVMCompiler {
             if (isVariadic) {
                 size_t numFixedParams = info.params.size() - 1;
                 std::vector<llvm::Value*> varVals;
+                std::vector<std::string> varArgTypes;
                 if (args.size() > numFixedParams) {
                     varVals.assign(args.begin() + numFixedParams, args.end());
                     args.resize(numFixedParams);
                 }
-                args.push_back(packVariadicArgs(varVals, argTypes));
+                if (argTypes.size() > numFixedParams) { varArgTypes.assign(argTypes.begin() + numFixedParams, argTypes.end()); }
+                args.push_back(packVariadicArgs(varVals, varArgTypes));
             }
             this->currentGenericTypes = oldGenericTypes;
             currentGenericTypeStrings = oldGenericTypeStrings;
@@ -3571,7 +3575,8 @@ class LLVMCompiler {
         size_t nsEnd = cleanExp.rfind("::");
         if (nsEnd != std::string::npos) {
             std::string nsPath = cleanExp.substr(0, nsEnd);
-            size_t start = 0, pos;
+            size_t start = 0;
+            size_t pos;
             while ((pos = nsPath.find("::", start)) != std::string::npos) {
                 classNs.push_back(nsPath.substr(start, pos - start));
                 start = pos + 2;
@@ -3673,7 +3678,8 @@ class LLVMCompiler {
                 size_t nsEnd = currentClass.rfind("::");
                 if (nsEnd != std::string::npos) {
                     std::string nsPath = currentClass.substr(0, nsEnd);
-                    size_t start = 0, pos;
+                    size_t start = 0;
+                    size_t pos;
                     while ((pos = nsPath.find("::", start)) != std::string::npos) {
                         classNs.push_back(nsPath.substr(start, pos - start));
                         start = pos + 2;
@@ -4333,7 +4339,6 @@ class LLVMCompiler {
                     }
                     if (dims > 1) {
                         std::string base = t.substr(0, t.find("[]"));
-                        int baseTypeCode = getTypeCode(base);
                         if (alloca->getType()->isArrayTy()) { arrayLengths[param.name.value] = alloca->getType()->getArrayNumElements(); }
                         arrayTypeStrings[param.name.value] = base;
                         varTypes[param.name.value] = param.type.value;
@@ -6202,6 +6207,13 @@ class LLVMCompiler {
         case TokenType::LRSH_EQ: return "operator:>=";
         case TokenType::RROT_EQ: return "operator|>>=";
         case TokenType::LROT_EQ: return "operator<<<=";
+        case TokenType::WRAP_PLUS_EQ: return "operator+%=";
+        case TokenType::WRAP_MINUS_EQ: return "operator-%=";
+        case TokenType::WRAP_MUL_EQ: return "operator*%=";
+        case TokenType::SAT_PLUS_EQ: return "operator+|=";
+        case TokenType::SAT_MINUS_EQ: return "operator-|=";
+        case TokenType::SAT_MUL_EQ: return "operator*|=";
+        case TokenType::SAT_LSH_EQ: return "operator<<|=";
         default: return "";
         }
     }
@@ -6216,6 +6228,9 @@ class LLVMCompiler {
         case TokenType::R_ROT: return "roperator|>>";
         case TokenType::LSHIFT: return "roperator<<";
         case TokenType::L_ROT: return "roperator<<<";
+        case TokenType::WRAP_MINUS: return "roperator-%";
+        case TokenType::SAT_MINUS: return "roperator-|";
+        case TokenType::SAT_LSH: return "roperator<<|";
         default: return "";
         }
     }
@@ -6254,6 +6269,20 @@ class LLVMCompiler {
         case TokenType::BITWISE_XOR: return "operator$";
         case TokenType::PIPE: return "operator|";
         case TokenType::AMPERSAND: return "operator&";
+        case TokenType::WRAP_MINUS: return "operator-%";
+        case TokenType::WRAP_PLUS: return "operator+%";
+        case TokenType::WRAP_MUL: return "operator*%";
+        case TokenType::WRAP_PLUS_EQ: return "operator+%=";
+        case TokenType::WRAP_MINUS_EQ: return "operator-%=";
+        case TokenType::WRAP_MUL_EQ: return "operator*%=";
+        case TokenType::SAT_PLUS: return "operator+|";
+        case TokenType::SAT_MINUS: return "operator-|";
+        case TokenType::SAT_MUL: return "operator*|";
+        case TokenType::SAT_LSH: return "operator<<|";
+        case TokenType::SAT_PLUS_EQ: return "operator+|=";
+        case TokenType::SAT_MINUS_EQ: return "operator-|=";
+        case TokenType::SAT_MUL_EQ: return "operator*|=";
+        case TokenType::SAT_LSH_EQ: return "operator<<|=";
         default: return "";
         }
     }
@@ -6265,44 +6294,12 @@ class LLVMCompiler {
         case TokenType::INCREMENT: return "operator++";
         case TokenType::DECREMENT: return "operator--";
         case TokenType::BITWISE_NOT: return "operator~";
+        case TokenType::WRAP_MINUS: return "operator-%";
         default: return "";
         }
     }
 
   private:
-    llvm::Type* getTypeFromCode(int code) {
-        switch (code) {
-        case 0: return builder->getInt32Ty();
-        case 1: return builder->getFloatTy();
-        case 2: return builder->getDoubleTy();
-        case 3: return builder->getInt8Ty();
-        case 4: return builder->getInt1Ty();
-        case 5: return builder->getIntNTy(2);
-        case 6: return llvm::PointerType::get(context, 0);
-        default: return builder->getInt32Ty();
-        }
-    }
-    int getTypeCode(const std::string& type) {
-        if (type == "int") return 0;
-        if (type == "float") return 1;
-        if (type == "double") return 2;
-        if (type == "char") return 3;
-        if (type == "bool") return 4;
-        if (type == "qbool") return 5;
-        return -1;
-    }
-    int getTypeCodeFromLLVM(llvm::Type* ty) {
-        if (ty->isFloatTy()) return 1;    // float
-        if (ty->isDoubleTy()) return 2;   // double
-        if (ty->isIntegerTy(8)) return 3; // char
-        if (ty->isIntegerTy(1)) return 4; // bool
-        if (ty->isIntegerTy(2)) return 5; // qbool
-        if (ty->isPointerTy()) return 6;  // string (or any pointer)
-        if (ty->isIntegerTy()) return 0;  // int
-        return -1;
-    }
-    llvm::Value* createJaggedArray(AnyNode& literalNode, int elemTypeCode, int depth);
-    std::pair<bool, int> checkJagged(AnyNode& node);
     void addRuntimeToModule();
     llvm::Function* synthesizeProceed(const std::string& proceedName, llvm::Function* nextTargetFunc, StatementsNode* onReturnBody, FuncDefNode& fn) {
         llvm::FunctionType* fTy = nextTargetFunc->getFunctionType();

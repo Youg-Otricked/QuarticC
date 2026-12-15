@@ -13,13 +13,13 @@
 #include <variant>
 #include <vector>
 const std::string VERSION = "v0.0.1";
-bool isLiteralTok(TokenType t) {
+static bool isLiteralTok(TokenType t) {
     return (t >= TokenType::INT && t <= TokenType::CHAR) || t == TokenType::BOOL || t == TokenType::QBOOL || t == TokenType::FSTRING;
 }
-bool isWholeNumberLiteral(TokenType t) {
+static bool isWholeNumberLiteral(TokenType t) {
     return (t >= TokenType::INT && t < TokenType::STRING) || (t >= TokenType::BYTE && t <= TokenType::ADDR_T);
 }
-bool isAssignmentTok(TokenType t) {
+static bool isAssignmentTok(TokenType t) {
     switch (t) {
     case TokenType::EQ:
     case TokenType::PLUS_EQ:
@@ -38,7 +38,7 @@ bool isAssignmentTok(TokenType t) {
     default: return false;
     }
 }
-bool isDelimiterTok(TokenType t) {
+static bool isDelimiterTok(TokenType t) {
     switch (t) {
     case TokenType::LPAREN:
     case TokenType::RPAREN:
@@ -49,13 +49,13 @@ bool isDelimiterTok(TokenType t) {
     default: return false;
     }
 }
-bool isOpeningDelimiter(TokenType t) {
+static bool isOpeningDelimiter(TokenType t) {
     return t == TokenType::LPAREN || t == TokenType::LBRACE || t == TokenType::LBRACKET;
 }
-bool isClosingDelimiter(TokenType t) {
+static bool isClosingDelimiter(TokenType t) {
     return t == TokenType::RPAREN || t == TokenType::RBRACE || t == TokenType::RBRACKET;
 }
-bool isOperatorTok(TokenType t) {
+static bool isOperatorTok(TokenType t) {
     switch (t) {
     case TokenType::MOD:
     case TokenType::EQ_TO:
@@ -87,7 +87,6 @@ bool isOperatorTok(TokenType t) {
     case TokenType::TYPEOF:
     case TokenType::BIG_ARROW:
     case TokenType::AMPERSAND:
-    case TokenType::STAR:
     case TokenType::PLUS:
     case TokenType::MINUS:
     case TokenType::MUL:
@@ -104,7 +103,7 @@ bool isOperatorTok(TokenType t) {
     default: return false;
     }
 }
-bool isUnaryOpTok(TokenType t) {
+static bool isUnaryOpTok(TokenType t) {
     switch (t) {
     case TokenType::BITWISE_NOT:
     case TokenType::QNOT:
@@ -123,7 +122,7 @@ bool isUnaryOpTok(TokenType t) {
 }
 #include <unordered_set>
 
-bool isUnary(TokenType type, bool previous_context) {
+static bool isUnary(TokenType type, bool previous_context) {
     switch (type) {
     case TokenType::MUL:
     case TokenType::AMPERSAND:
@@ -131,31 +130,31 @@ bool isUnary(TokenType type, bool previous_context) {
     default: return isUnaryOpTok(type);
     }
 }
-bool isOpWord(const std::string& s) {
+static bool isOpWord(const std::string& s) {
     return s == "as" || s == "throw" || s == "typeof" || s == "sizeof";
 }
-bool isControlFlowKeyword(const std::string& s) {
+static bool isControlFlowKeyword(const std::string& s) {
     return s == "if" || s == "else" || s == "for" || s == "foreach" || s == "while" || s == "do" || s == "loop" || s == "switch" || s == "match" ||
            s == "case" || s == "default" || s == "qif" || s == "qelse" || s == "qelif" || s == "qswitch" || s == "try" || s == "catch";
 }
-bool isJumpKeyword(const std::string& s) {
+static bool isJumpKeyword(const std::string& s) {
     return s == "goto" || s == "jmp";
 }
-bool isStatementKeyword(const std::string& s) {
+static bool isStatementKeyword(const std::string& s) {
     return s == "return" || s == "break" || s == "continue" || s == "unreachable" || s == "defer";
 }
-bool containsNewline(const Token& t) {
+static bool containsNewline(const Token& t) {
     return t.type == TokenType::WHITESPACE && t.value.find('\n') != std::string::npos;
 }
-bool isHorizontalWhitespace(const Token& t) {
+static bool isHorizontalWhitespace(const Token& t) {
     return t.type == TokenType::WHITESPACE && t.value.find('\n') == std::string::npos && !t.value.empty();
 }
-Token remove_newline(Token t) {
+static Token remove_newline(Token t) {
     if (!t.value.contains("\n")) return t;
     t.value = t.value.substr(t.value.find("\n"), t.value.length() - t.value.find("\n"));
     return t;
 }
-std::string get_casing_scheme(std::string name) {
+static std::string get_casing_scheme(std::string name) {
     std::unordered_map<std::string, bool> options = {{"snake_case", true},
                                                      {"camelCase", true},
                                                      {"PascalCase", true},
@@ -197,7 +196,7 @@ std::string get_casing_scheme(std::string name) {
     }
     return "unknown";
 }
-bool is_primitive(const std::string& value) {
+static bool is_primitive(const std::string& value) {
     return std::unordered_set<std::string>({"int", "float", "double", "bool", "string", "qbool", "char", "ai64u_t", "ai64_t", "i32u_t", "i16u_t",
                                             "long int", "short int", "void", "auto", "byte", "nibble", "addr_t"})
         .contains(value);
@@ -793,7 +792,7 @@ class Fmt {
         }
     }
 };
-std::unordered_map<std::string, std::variant<std::vector<FmtError>, std::string>>
+static std::unordered_map<std::string, std::variant<std::vector<FmtError>, std::string>>
 format_many(std::string rule_alias, std::unordered_map<std::string, std::vector<Token>> files) {
     char* chome = std::getenv("HOME");
     if (chome == nullptr) { throw "HOME not set"; }

@@ -46,19 +46,21 @@ bool isUnsignedInteger(CXType t) {
 }
 
 } // namespace
-bool isAnon(CXCursor decl) {
+static bool isAnon(CXCursor decl) {
     if (clang_Cursor_isNull(decl)) return false;
     if (clang_Cursor_isAnonymous(decl)) return true;
     std::string s = str(clang_getCursorSpelling(decl));
     return s.empty() || s.find("(unnamed") != std::string::npos || s.find("(anonymous") != std::string::npos;
 }
-std::string anonName(CXCursor decl) {
+static std::string anonName(CXCursor decl) {
     static std::map<std::string, std::string> names;
     static int counter = 0;
     std::string key = str(clang_getCursorUSR(decl));
     if (key.empty()) {
         CXFile f;
-        unsigned line, col, off;
+        unsigned line;
+        unsigned col;
+        unsigned off;
         clang_getSpellingLocation(clang_getCursorLocation(decl), &f, &line, &col, &off);
         key = str(clang_getFileName(f)) + ":" + std::to_string(line) + ":" + std::to_string(col);
     }
@@ -66,7 +68,7 @@ std::string anonName(CXCursor decl) {
     if (it != names.end()) return it->second;
     return names[key] = "__anonymous_" + std::to_string(counter++);
 }
-CXType baseType(CXType t) {
+static CXType baseType(CXType t) {
     for (;;) {
         if (t.kind == CXType_Elaborated)
             t = clang_Type_getNamedType(t);
@@ -749,7 +751,8 @@ void Translator::onRecord(CXCursor c, const std::string& name_override) {
     };
     std::vector<std::string> lines;
     Context ctx{this, &lines, is_union};
-    bool prevSpec = speculative, prevPoison = poisoned;
+    bool prevSpec = speculative;
+    bool prevPoison = poisoned;
     speculative = true;
     poisoned = false;
     clang_visitChildren(
@@ -859,7 +862,8 @@ void Translator::onTypedef(CXCursor c) {
         }
         return;
     default: {
-        bool prevSpec = speculative, prevPoison = poisoned;
+        bool prevSpec = speculative;
+        bool prevPoison = poisoned;
         speculative = true;
         poisoned = false;
         std::string ty = translateType(underlying);

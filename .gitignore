@@ -1,4 +1,3 @@
-# Ignore build output
 qc/
 logs/
 *.deb
@@ -8,12 +7,8 @@ logs/
 *.build
 *.buildinfo
 *.tar.gz
-
-# Ignore emsdk
 emsdk/
 emsdkqc/
-
-# Ignore temp/test files
 *.text
 test.text
 *.log
@@ -24,12 +19,8 @@ qc
 .cache*/
 .cache/
 libffi*/
-
 qc-linux
 qc-*
-# Ignore IDE files
-.vscode/
-.idea/
 CMakeCache.txt
 CMakeFiles/
 qc
@@ -49,10 +40,10 @@ cmake_install.cmake
 compile_commands.json
 Makefile
 /.cmake/
-
-# Generated runtime & CCLS cache
 runtime_embed.cpp
 .ccls-cache/
 *.so
 *.dylib
 /llvm-inc/
+/zig/*
+/zig/

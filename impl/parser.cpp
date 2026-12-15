@@ -295,6 +295,20 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 case TokenType::LRSH_EQ:
                 case TokenType::RROT_EQ:
                 case TokenType::LROT_EQ:
+                case TokenType::WRAP_MINUS:
+                case TokenType::WRAP_PLUS:
+                case TokenType::WRAP_MUL:
+                case TokenType::WRAP_PLUS_EQ:
+                case TokenType::WRAP_MINUS_EQ:
+                case TokenType::WRAP_MUL_EQ:
+                case TokenType::SAT_PLUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_MUL:
+                case TokenType::SAT_LSH:
+                case TokenType::SAT_PLUS_EQ:
+                case TokenType::SAT_MINUS_EQ:
+                case TokenType::SAT_MUL_EQ:
+                case TokenType::SAT_LSH_EQ:
                 case TokenType::COLLAPSE_AND: break;
                 case TokenType::LBRACE:
                     this->advance();
@@ -379,6 +393,20 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 case TokenType::PIPE: op_name = "operator|"; break;
                 case TokenType::AMPERSAND: op_name = "operator&"; break;
                 case TokenType::LBRACE: op_name = "operator{}"; break;
+                case TokenType::WRAP_MINUS: op_name = "operator-%"; break;
+                case TokenType::WRAP_PLUS: op_name = "operator+%"; break;
+                case TokenType::WRAP_MUL: op_name = "operator*%"; break;
+                case TokenType::WRAP_PLUS_EQ: op_name = "operator+%="; break;
+                case TokenType::WRAP_MINUS_EQ: op_name = "operator-%="; break;
+                case TokenType::WRAP_MUL_EQ: op_name = "operator*%="; break;
+                case TokenType::SAT_PLUS: op_name = "operator+|"; break;
+                case TokenType::SAT_MINUS: op_name = "operator-|"; break;
+                case TokenType::SAT_MUL: op_name = "operator*|"; break;
+                case TokenType::SAT_LSH: op_name = "operator<<|"; break;
+                case TokenType::SAT_PLUS_EQ: op_name = "operator+|="; break;
+                case TokenType::SAT_MINUS_EQ: op_name = "operator-|="; break;
+                case TokenType::SAT_MUL_EQ: op_name = "operator*|="; break;
+                case TokenType::SAT_LSH_EQ: op_name = "operator<<|="; break;
                 default: break;
                 }
                 name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -396,20 +424,26 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 case TokenType::LOGICAL_RSHIFT:
                 case TokenType::R_ROT:
                 case TokenType::LSHIFT:
+                case TokenType::WRAP_MINUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_LSH:
                 case TokenType::L_ROT: break;
                 default: res.failure(new InvalidSyntaxError("QC-S096: Unsupported operator in roperator method", op_tok.pos)); return;
                 }
                 std::string op_name;
                 switch (op_tok.type) {
-                case TokenType::MINUS: op_name = "operator-"; break;
-                case TokenType::DIV: op_name = "operator/"; break;
-                case TokenType::POWER: op_name = "operator#^"; break;
-                case TokenType::MOD: op_name = "operator%"; break;
-                case TokenType::RSHIFT: op_name = "operator|>"; break;
-                case TokenType::LOGICAL_RSHIFT: op_name = "operator:>"; break;
-                case TokenType::R_ROT: op_name = "operator|>>"; break;
-                case TokenType::LSHIFT: op_name = "operator<<"; break;
-                case TokenType::L_ROT: op_name = "operator<<<"; break;
+                case TokenType::MINUS: op_name = "roperator-"; break;
+                case TokenType::DIV: op_name = "roperator/"; break;
+                case TokenType::POWER: op_name = "roperator#^"; break;
+                case TokenType::MOD: op_name = "roperator%"; break;
+                case TokenType::RSHIFT: op_name = "roperator|>"; break;
+                case TokenType::LOGICAL_RSHIFT: op_name = "roperator:>"; break;
+                case TokenType::R_ROT: op_name = "roperator|>>"; break;
+                case TokenType::LSHIFT: op_name = "roperator<<"; break;
+                case TokenType::L_ROT: op_name = "roperator<<<"; break;
+                case TokenType::WRAP_MINUS: op_name = "roperator-%"; break;
+                case TokenType::SAT_MINUS: op_name = "roperator-|"; break;
+                case TokenType::SAT_LSH: op_name = "roperator<<|"; break;
                 default: break;
                 }
                 name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -540,6 +574,20 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 case TokenType::LRSH_EQ:
                 case TokenType::RROT_EQ:
                 case TokenType::LROT_EQ:
+                case TokenType::WRAP_MINUS:
+                case TokenType::WRAP_PLUS:
+                case TokenType::WRAP_MUL:
+                case TokenType::WRAP_PLUS_EQ:
+                case TokenType::WRAP_MINUS_EQ:
+                case TokenType::WRAP_MUL_EQ:
+                case TokenType::SAT_PLUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_MUL:
+                case TokenType::SAT_LSH:
+                case TokenType::SAT_PLUS_EQ:
+                case TokenType::SAT_MINUS_EQ:
+                case TokenType::SAT_MUL_EQ:
+                case TokenType::SAT_LSH_EQ:
                 case TokenType::COLLAPSE_AND: break;
                 case TokenType::LBRACE:
                     this->advance();
@@ -624,6 +672,20 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 case TokenType::PIPE: op_name = "operator|"; break;
                 case TokenType::AMPERSAND: op_name = "operator&"; break;
                 case TokenType::LBRACE: op_name = "operator{}"; break;
+                case TokenType::WRAP_MINUS: op_name = "operator-%"; break;
+                case TokenType::WRAP_PLUS: op_name = "operator+%"; break;
+                case TokenType::WRAP_MUL: op_name = "operator*%"; break;
+                case TokenType::WRAP_PLUS_EQ: op_name = "operator+%="; break;
+                case TokenType::WRAP_MINUS_EQ: op_name = "operator-%="; break;
+                case TokenType::WRAP_MUL_EQ: op_name = "operator*%="; break;
+                case TokenType::SAT_PLUS: op_name = "operator+|"; break;
+                case TokenType::SAT_MINUS: op_name = "operator-|"; break;
+                case TokenType::SAT_MUL: op_name = "operator*|"; break;
+                case TokenType::SAT_LSH: op_name = "operator<<|"; break;
+                case TokenType::SAT_PLUS_EQ: op_name = "operator+|="; break;
+                case TokenType::SAT_MINUS_EQ: op_name = "operator-|="; break;
+                case TokenType::SAT_MUL_EQ: op_name = "operator*|="; break;
+                case TokenType::SAT_LSH_EQ: op_name = "operator<<|="; break;
                 default: break;
                 }
                 name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -641,20 +703,26 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 case TokenType::LOGICAL_RSHIFT:
                 case TokenType::R_ROT:
                 case TokenType::LSHIFT:
+                case TokenType::WRAP_MINUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_LSH:
                 case TokenType::L_ROT: break;
                 default: res.failure(new InvalidSyntaxError("QC-S096: Unsupported operator in roperator method", op_tok.pos)); return;
                 }
                 std::string op_name;
                 switch (op_tok.type) {
-                case TokenType::MINUS: op_name = "operator-"; break;
-                case TokenType::DIV: op_name = "operator/"; break;
-                case TokenType::POWER: op_name = "operator#^"; break;
-                case TokenType::MOD: op_name = "operator%"; break;
-                case TokenType::RSHIFT: op_name = "operator|>"; break;
-                case TokenType::LOGICAL_RSHIFT: op_name = "operator:>"; break;
-                case TokenType::R_ROT: op_name = "operator|>>"; break;
-                case TokenType::LSHIFT: op_name = "operator<<"; break;
-                case TokenType::L_ROT: op_name = "operator<<<"; break;
+                case TokenType::MINUS: op_name = "roperator-"; break;
+                case TokenType::DIV: op_name = "roperator/"; break;
+                case TokenType::POWER: op_name = "roperator#^"; break;
+                case TokenType::MOD: op_name = "roperator%"; break;
+                case TokenType::RSHIFT: op_name = "roperator|>"; break;
+                case TokenType::LOGICAL_RSHIFT: op_name = "roperator:>"; break;
+                case TokenType::R_ROT: op_name = "roperator|>>"; break;
+                case TokenType::LSHIFT: op_name = "roperator<<"; break;
+                case TokenType::L_ROT: op_name = "roperator<<<"; break;
+                case TokenType::WRAP_MINUS: op_name = "roperator-%"; break;
+                case TokenType::SAT_MINUS: op_name = "roperator-|"; break;
+                case TokenType::SAT_LSH: op_name = "roperator<<|"; break;
                 default: break;
                 }
                 name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -996,7 +1064,6 @@ Prs Parser::match_stmt() {
     bool is_enum = false;
     while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
         MatchNode::Section section;
-        bool saw_label = true;
         if (current_tok.value == "default") {
             this->advance();
             section.is_default = true;
@@ -1043,7 +1110,6 @@ Prs Parser::match_stmt() {
                         this->advance();
                     } else if (this->current_tok.type == TokenType::LBRACE) {
                         std::vector<std::pair<std::string, std::string>> things;
-                        Position start_pos = this->current_tok.pos;
                         this->advance();
                         std::pair<std::string, std::string> first;
                         if (this->current_tok.type == TokenType::IDENTIFIER) {
@@ -2595,6 +2661,17 @@ Prs Parser::atom() {
         return res.success(modifiers.empty() ? base : new ModifierNode(modifiers, base));
     } else if (tok.type == TokenType::LPAREN) {
         this->advance();
+        if (this->current_tok.type == TokenType::LBRACE) {
+            StatementsNode* stmts;
+            if (!parse_block_into(stmts, res)) return res.to_prs();
+            if (res.error) return res.to_prs();
+            if (this->current_tok.type != TokenType::RPAREN) {
+                res.failure(new InvalidSyntaxError("QC-S051: Expected ')' after statement expression", this->current_tok.pos));
+                return res.to_prs();
+            }
+            this->advance();
+            return res.success(stmts);
+        }
         AnyNode any_expr = res.reg(this->text_unops());
         if (res.error) return res.to_prs();
         if (this->current_tok.type == TokenType::COMMA) {
@@ -2927,8 +3004,8 @@ Prs Parser::factor() {
     ParseResult res;
     Token tok = this->current_tok;
 
-    if (tok.type == TokenType::MINUS || tok.type == TokenType::BITWISE_NOT || tok.type == TokenType::NOT || tok.type == TokenType::QNOT ||
-        tok.type == TokenType::AMPERSAND || tok.type == TokenType::MUL) {
+    if (tok.type == TokenType::MINUS || tok.type == TokenType::WRAP_MINUS || tok.type == TokenType::BITWISE_NOT || tok.type == TokenType::NOT ||
+        tok.type == TokenType::QNOT || tok.type == TokenType::AMPERSAND || tok.type == TokenType::MUL) {
 
         this->advance();
         AnyNode factor_node = res.reg(this->factor());
@@ -2945,7 +3022,8 @@ Prs Parser::factor() {
     return this->power();
 }
 Prs Parser::term() {
-    return this->bin_op([this]() { return this->factor(); }, {TokenType::DIV, TokenType::MUL, TokenType::MOD});
+    return this->bin_op([this]() { return this->factor(); },
+                        {TokenType::DIV, TokenType::MUL, TokenType::MOD, TokenType::WRAP_MUL, TokenType::SAT_MUL});
 }
 Prs Parser::bitwise() {
     return this->bin_op([this]() { return this->term(); },
@@ -3070,7 +3148,9 @@ Prs Parser::expr() {
     AnyNode left = res.reg(this->bitwise());
     if (res.error) return res.to_prs();
 
-    while (current_tok.type != TokenType::SEMICOLON && (current_tok.type == TokenType::PLUS || current_tok.type == TokenType::MINUS)) {
+    while (current_tok.type != TokenType::SEMICOLON &&
+           (current_tok.type == TokenType::PLUS || current_tok.type == TokenType::MINUS || current_tok.type == TokenType::SAT_PLUS ||
+            current_tok.type == TokenType::SAT_MINUS || current_tok.type == TokenType::WRAP_PLUS || current_tok.type == TokenType::WRAP_MINUS)) {
         Token op_tok = current_tok;
         advance();
 
@@ -3150,7 +3230,10 @@ Prs Parser::assignment_expr() {
         this->current_tok.type == TokenType::RSH_EQ || this->current_tok.type == TokenType::LSH_EQ || this->current_tok.type == TokenType::LRSH_EQ ||
         this->current_tok.type == TokenType::RROT_EQ || this->current_tok.type == TokenType::LROT_EQ ||
         this->current_tok.type == TokenType::BIT_X_EQ || this->current_tok.type == TokenType::BIT_O_EQ ||
-        this->current_tok.type == TokenType::BIT_A_EQ) {
+        this->current_tok.type == TokenType::BIT_A_EQ || this->current_tok.type == TokenType::WRAP_PLUS_EQ ||
+        this->current_tok.type == TokenType::WRAP_MINUS_EQ || this->current_tok.type == TokenType::WRAP_MUL_EQ ||
+        this->current_tok.type == TokenType::SAT_PLUS_EQ || this->current_tok.type == TokenType::SAT_MINUS_EQ ||
+        this->current_tok.type == TokenType::SAT_MUL_EQ || this->current_tok.type == TokenType::SAT_LSH_EQ) {
         bool is_var = std::holds_alternative<VarAccessNode*>(left);
         bool is_array_access = std::holds_alternative<ArrayAccessNode*>(left);
         bool is_prop = std::holds_alternative<PropertyAccessNode*>(left);
@@ -3190,6 +3273,13 @@ Prs Parser::assignment_expr() {
             case TokenType::BIT_X_EQ: binop_type = TokenType::BITWISE_XOR; break;
             case TokenType::BIT_O_EQ: binop_type = TokenType::PIPE; break;
             case TokenType::BIT_A_EQ: binop_type = TokenType::AMPERSAND; break;
+            case TokenType::WRAP_PLUS_EQ: binop_type = TokenType::WRAP_PLUS; break;
+            case TokenType::WRAP_MINUS_EQ: binop_type = TokenType::WRAP_MINUS; break;
+            case TokenType::WRAP_MUL_EQ: binop_type = TokenType::WRAP_MUL; break;
+            case TokenType::SAT_PLUS_EQ: binop_type = TokenType::SAT_PLUS; break;
+            case TokenType::SAT_MINUS_EQ: binop_type = TokenType::SAT_MINUS; break;
+            case TokenType::SAT_MUL_EQ: binop_type = TokenType::SAT_MUL; break;
+            case TokenType::SAT_LSH_EQ: binop_type = TokenType::SAT_LSH; break;
             default: res.failure(new InvalidSyntaxError("QC-S057: Unsupported op for struct fields", op_tok.pos)); return res.to_prs();
             }
             AnyNode lhsBase = *(prop->base);
@@ -3231,7 +3321,7 @@ static bool is_statement_node(const Prs& st) {
         },
         st);
 }
-AnyNode to_any_node(Prs prs) {
+static AnyNode to_any_node(Prs prs) {
     return std::visit(
         [](auto arg) -> AnyNode {
             using T = std::decay_t<decltype(arg)>;
@@ -4055,6 +4145,20 @@ Prs Parser::statement() {
                 case TokenType::LRSH_EQ:
                 case TokenType::RROT_EQ:
                 case TokenType::LROT_EQ:
+                case TokenType::WRAP_MINUS:
+                case TokenType::WRAP_PLUS:
+                case TokenType::WRAP_MUL:
+                case TokenType::WRAP_PLUS_EQ:
+                case TokenType::WRAP_MINUS_EQ:
+                case TokenType::WRAP_MUL_EQ:
+                case TokenType::SAT_PLUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_MUL:
+                case TokenType::SAT_LSH:
+                case TokenType::SAT_PLUS_EQ:
+                case TokenType::SAT_MINUS_EQ:
+                case TokenType::SAT_MUL_EQ:
+                case TokenType::SAT_LSH_EQ:
                 case TokenType::COLLAPSE_AND: break;
                 case TokenType::LBRACE:
                     this->advance();
@@ -4139,6 +4243,20 @@ Prs Parser::statement() {
                 case TokenType::PIPE: op_name = "operator|"; break;
                 case TokenType::AMPERSAND: op_name = "operator&"; break;
                 case TokenType::LBRACE: op_name = "operator{}"; break;
+                case TokenType::WRAP_MINUS: op_name = "operator-%"; break;
+                case TokenType::WRAP_PLUS: op_name = "operator+%"; break;
+                case TokenType::WRAP_MUL: op_name = "operator*%"; break;
+                case TokenType::WRAP_PLUS_EQ: op_name = "operator+%="; break;
+                case TokenType::WRAP_MINUS_EQ: op_name = "operator-%="; break;
+                case TokenType::WRAP_MUL_EQ: op_name = "operator*%="; break;
+                case TokenType::SAT_PLUS: op_name = "operator+|"; break;
+                case TokenType::SAT_MINUS: op_name = "operator-|"; break;
+                case TokenType::SAT_MUL: op_name = "operator*|"; break;
+                case TokenType::SAT_LSH: op_name = "operator<<|"; break;
+                case TokenType::SAT_PLUS_EQ: op_name = "operator+|="; break;
+                case TokenType::SAT_MINUS_EQ: op_name = "operator-|="; break;
+                case TokenType::SAT_MUL_EQ: op_name = "operator*|="; break;
+                case TokenType::SAT_LSH_EQ: op_name = "operator<<|="; break;
                 default: break;
                 }
                 name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -4156,20 +4274,26 @@ Prs Parser::statement() {
                 case TokenType::LOGICAL_RSHIFT:
                 case TokenType::R_ROT:
                 case TokenType::LSHIFT:
+                case TokenType::WRAP_MINUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_LSH:
                 case TokenType::L_ROT: break;
                 default: res.failure(new InvalidSyntaxError("QC-S096: Unsupported operator in roperator method", op_tok.pos)); return res.to_prs();
                 }
                 std::string op_name;
                 switch (op_tok.type) {
-                case TokenType::MINUS: op_name = "operator-"; break;
-                case TokenType::DIV: op_name = "operator/"; break;
-                case TokenType::POWER: op_name = "operator#^"; break;
-                case TokenType::MOD: op_name = "operator%"; break;
-                case TokenType::RSHIFT: op_name = "operator|>"; break;
-                case TokenType::LOGICAL_RSHIFT: op_name = "operator:>"; break;
-                case TokenType::R_ROT: op_name = "operator|>>"; break;
-                case TokenType::LSHIFT: op_name = "operator<<"; break;
-                case TokenType::L_ROT: op_name = "operator<<<"; break;
+                case TokenType::MINUS: op_name = "roperator-"; break;
+                case TokenType::DIV: op_name = "roperator/"; break;
+                case TokenType::POWER: op_name = "roperator#^"; break;
+                case TokenType::MOD: op_name = "roperator%"; break;
+                case TokenType::RSHIFT: op_name = "roperator|>"; break;
+                case TokenType::LOGICAL_RSHIFT: op_name = "roperator:>"; break;
+                case TokenType::R_ROT: op_name = "roperator|>>"; break;
+                case TokenType::LSHIFT: op_name = "roperator<<"; break;
+                case TokenType::L_ROT: op_name = "roperator<<<"; break;
+                case TokenType::WRAP_MINUS: op_name = "roperator-%"; break;
+                case TokenType::SAT_MINUS: op_name = "roperator-|"; break;
+                case TokenType::SAT_LSH: op_name = "roperator<<|"; break;
                 default: break;
                 }
                 name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -5018,7 +5142,11 @@ Prs Parser::statement() {
                                                    tokens[next_i].type == TokenType::RSH_EQ || tokens[next_i].type == TokenType::LSH_EQ ||
                                                    tokens[next_i].type == TokenType::LRSH_EQ || tokens[next_i].type == TokenType::RROT_EQ ||
                                                    tokens[next_i].type == TokenType::LROT_EQ || tokens[next_i].type == TokenType::BIT_X_EQ ||
-                                                   tokens[next_i].type == TokenType::BIT_O_EQ || tokens[next_i].type == TokenType::BIT_A_EQ)) {
+                                                   tokens[next_i].type == TokenType::BIT_O_EQ || tokens[next_i].type == TokenType::BIT_A_EQ ||
+                                                   tokens[next_i].type == TokenType::WRAP_PLUS_EQ ||
+                                                   tokens[next_i].type == TokenType::WRAP_MINUS_EQ || tokens[next_i].type == TokenType::WRAP_MUL_EQ ||
+                                                   tokens[next_i].type == TokenType::SAT_PLUS_EQ || tokens[next_i].type == TokenType::SAT_MINUS_EQ ||
+                                                   tokens[next_i].type == TokenType::SAT_MUL_EQ || tokens[next_i].type == TokenType::SAT_LSH_EQ)) {
                         AnyNode assign_node = res.reg(this->assignment_expr());
                         if (res.error) return res.to_prs();
 
@@ -5304,6 +5432,20 @@ Prs Parser::statement() {
                         case TokenType::LRSH_EQ:
                         case TokenType::RROT_EQ:
                         case TokenType::LROT_EQ:
+                        case TokenType::WRAP_MINUS:
+                        case TokenType::WRAP_PLUS:
+                        case TokenType::WRAP_MUL:
+                        case TokenType::WRAP_PLUS_EQ:
+                        case TokenType::WRAP_MINUS_EQ:
+                        case TokenType::WRAP_MUL_EQ:
+                        case TokenType::SAT_PLUS:
+                        case TokenType::SAT_MINUS:
+                        case TokenType::SAT_MUL:
+                        case TokenType::SAT_LSH:
+                        case TokenType::SAT_PLUS_EQ:
+                        case TokenType::SAT_MINUS_EQ:
+                        case TokenType::SAT_MUL_EQ:
+                        case TokenType::SAT_LSH_EQ:
                         case TokenType::COLLAPSE_AND: break;
                         case TokenType::LBRACE:
                             this->advance();
@@ -5390,6 +5532,20 @@ Prs Parser::statement() {
                         case TokenType::PIPE: op_name = "operator|"; break;
                         case TokenType::AMPERSAND: op_name = "operator&"; break;
                         case TokenType::LBRACE: op_name = "operator{}"; break;
+                        case TokenType::WRAP_MINUS: op_name = "operator-%"; break;
+                        case TokenType::WRAP_PLUS: op_name = "operator+%"; break;
+                        case TokenType::WRAP_MUL: op_name = "operator*%"; break;
+                        case TokenType::WRAP_PLUS_EQ: op_name = "operator+%="; break;
+                        case TokenType::WRAP_MINUS_EQ: op_name = "operator-%="; break;
+                        case TokenType::WRAP_MUL_EQ: op_name = "operator*%="; break;
+                        case TokenType::SAT_PLUS: op_name = "operator+|"; break;
+                        case TokenType::SAT_MINUS: op_name = "operator-|"; break;
+                        case TokenType::SAT_MUL: op_name = "operator*|"; break;
+                        case TokenType::SAT_LSH: op_name = "operator<<|"; break;
+                        case TokenType::SAT_PLUS_EQ: op_name = "operator+|="; break;
+                        case TokenType::SAT_MINUS_EQ: op_name = "operator-|="; break;
+                        case TokenType::SAT_MUL_EQ: op_name = "operator*|="; break;
+                        case TokenType::SAT_LSH_EQ: op_name = "operator<<|="; break;
                         default: break;
                         }
                         name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
@@ -5407,6 +5563,9 @@ Prs Parser::statement() {
                         case TokenType::LOGICAL_RSHIFT:
                         case TokenType::R_ROT:
                         case TokenType::LSHIFT:
+                        case TokenType::WRAP_MINUS:
+                        case TokenType::SAT_MINUS:
+                        case TokenType::SAT_LSH:
                         case TokenType::L_ROT: break;
                         default:
                             res.failure(new InvalidSyntaxError("QC-S096: Unsupported operator in roperator method", op_tok.pos));
@@ -5414,15 +5573,18 @@ Prs Parser::statement() {
                         }
                         std::string op_name;
                         switch (op_tok.type) {
-                        case TokenType::MINUS: op_name = "operator-"; break;
-                        case TokenType::DIV: op_name = "operator/"; break;
-                        case TokenType::POWER: op_name = "operator#^"; break;
-                        case TokenType::MOD: op_name = "operator%"; break;
-                        case TokenType::RSHIFT: op_name = "operator|>"; break;
-                        case TokenType::LOGICAL_RSHIFT: op_name = "operator:>"; break;
-                        case TokenType::R_ROT: op_name = "operator|>>"; break;
-                        case TokenType::LSHIFT: op_name = "operator<<"; break;
-                        case TokenType::L_ROT: op_name = "operator<<<"; break;
+                        case TokenType::MINUS: op_name = "roperator-"; break;
+                        case TokenType::DIV: op_name = "roperator/"; break;
+                        case TokenType::POWER: op_name = "roperator#^"; break;
+                        case TokenType::MOD: op_name = "roperator%"; break;
+                        case TokenType::RSHIFT: op_name = "roperator|>"; break;
+                        case TokenType::LOGICAL_RSHIFT: op_name = "roperator:>"; break;
+                        case TokenType::R_ROT: op_name = "roperator|>>"; break;
+                        case TokenType::LSHIFT: op_name = "roperator<<"; break;
+                        case TokenType::L_ROT: op_name = "roperator<<<"; break;
+                        case TokenType::WRAP_MINUS: op_name = "roperator-%"; break;
+                        case TokenType::SAT_MINUS: op_name = "roperator-|"; break;
+                        case TokenType::SAT_LSH: op_name = "roperator<<|"; break;
                         default: break;
                         }
                         name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);

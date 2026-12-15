@@ -101,7 +101,14 @@ namespace Span {
             this->length = 0;
             this->data = nullptr;
         }
-
+        /// @constructor
+        /// @param data Pointer to contiguous elements. Span does not own.
+        /// @param length Number of elements in data.
+        /// @summary Rebinds the span to point to data with length elements without copying.
+        Span(T* data, addr_t length) {
+            this->length = length;
+            this->data = data;
+        }
         /// @name operator[]=
         /// @param data Pointer to contiguous elements. Span does not own.
         /// @param length Number of elements in data.

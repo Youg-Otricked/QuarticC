@@ -250,15 +250,12 @@ namespace Unordered {
         }
         /// @_destroy
         /// @inval this
-        /// @summary Destroys all owned elements, frees nodes and bucket array.
+        /// @summary Does not destroy internal elements. Frees nodes and bucket array.
         void _destroy() {
             for (int i = 0; i < this->num_buckets; i++) {
                 SetNode<T>* node = this->buckets[i];
                 while (node != nullptr) {
                     SetNode<T>* next = node->next;
-                    comptime if (CoreConcepts::Allocated proved_by T) {
-                        node->value._destroy();
-                    }
                     `free(node);
                     node = next;
                 }
@@ -376,17 +373,11 @@ namespace Unordered {
         }
         /// @_destroy
         /// @inval this
-        /// @summary Destroys all owned keys/values, frees nodes and bucket array.
+        /// @summary Does not destroy elements. Frees nodes and bucket array.
         void _destroy() {
             for (int i = 0; i < this->num_buckets; i++) {
                 MapNode<K, V>* node = this->buckets[i];
                 while (node != nullptr) {
-                    comptime if (CoreConcepts::Allocated proved_by V) {
-                        node->data.second._destroy();
-                    }
-                    comptime if (CoreConcepts::Allocated proved_by K) {
-                        node->data.first._destroy();
-                    }
                     MapNode<K, V>* next = node->next;
                     `free(node);
                     node = next;

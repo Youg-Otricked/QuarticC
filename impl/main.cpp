@@ -51,7 +51,7 @@ int link_in_process(const std::vector<std::string>& args_str) {
 #endif
 
 namespace run {
-std::string collapse_inline_brackets(const std::string& s) {
+static std::string collapse_inline_brackets(const std::string& s) {
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
         if (s[i] == '[') {
@@ -82,7 +82,7 @@ std::string collapse_inline_brackets(const std::string& s) {
     }
     return out;
 }
-std::string bst_diagram(const std::string& input) {
+static std::string bst_diagram(const std::string& input) {
     std::string s = collapse_inline_brackets(input);
 
     struct Node {
@@ -184,7 +184,7 @@ std::string bst_diagram(const std::string& input) {
     return out.str();
 }
 
-std::string indent_ast(const std::string& input) {
+static std::string indent_ast(const std::string& input) {
     std::string s = collapse_inline_brackets(input);
 
     std::string out;
@@ -229,7 +229,7 @@ std::string indent_ast(const std::string& input) {
     out += '\n';
     return out;
 }
-std::string asciiTreeAST(const std::string& input) {
+static std::string asciiTreeAST(const std::string& input) {
     std::string s = collapse_inline_brackets(input);
 
     std::string out;
@@ -278,7 +278,7 @@ std::string asciiTreeAST(const std::string& input) {
     out += '\n';
     return out;
 }
-std::string removeExtension(const std::string& filename) {
+static std::string removeExtension(const std::string& filename) {
     size_t lastDot = filename.find_last_of('.');
     if (lastDot == std::string::npos) { return filename; }
     return filename.substr(0, lastDot);
@@ -307,7 +307,7 @@ static void initTargets() {
     LLVMInitializeWebAssemblyAsmParser();
 #endif
 }
-int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, std::string tgt = "") {
+static int emitObjectFile(llvm::Module& M, const std::string& outputPath, bool debug, std::string tgt = "") {
     initTargets();
 #ifdef __EMSCRIPTEN__
     llvm::Triple triple("x86_64-unknown-linux-musl");

@@ -8,7 +8,6 @@
 #include <functional>
 #include <list>
 #include <map>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -52,16 +51,14 @@
 #include <print>
 #endif
 uint64_t invokeCounter = 0;
-static bool random_seeded = false;
-std::string strip_brace(const std::string& s) {
+static std::string strip_brace(const std::string& s) {
     std::string r = s;
     while (r.size() >= 2 && r.substr(r.size() - 2) == "[]") r = r.substr(0, r.size() - 2);
     return r;
 }
-std::set<std::string> inProgressGenerics;
-std::string strip(const std::string& s) {
+static std::set<std::string> inProgressGenerics;
+static std::string strip(const std::string& s) {
     std::string r = s;
-    size_t pos;
     while (r.size() >= 2 && r.substr(r.size() - 2) == "[]") r = r.substr(0, r.size() - 2);
     return r;
 }
@@ -477,7 +474,6 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
     std::string old_class_name = currentClassName;
     currentClassName = mangled_class_name;
     llvm::IRBuilderBase::InsertPointGuard guard(*builder);
-    llvm::BasicBlock::iterator savedPoint = builder->GetInsertPoint();
     auto oldGenericTypes = this->currentGenericTypes;
     auto oldGenericTypeStrings = currentGenericTypeStrings;
     auto oldNonTypeGenerics = currentNonTypeGenericValues;
@@ -1366,10 +1362,6 @@ void LLVMCompiler::generateClass(const std::string& mapKey, UserTypeInfo& info) 
     namespaceStack = oldNamespaceStack;
 }
 void LLVMCompiler::createUserTypes() {
-    auto getFullName = [](const std::string& name, const UserTypeInfo& info) {
-        if (info.namespace_path.empty()) { return name; }
-        return info.namespace_path + "::" + name;
-    };
     for (auto& [mapKey, info] : userTypes) { add_type_warning(mapKey, info.pos); }
     for (auto& [mapKey, info] : userTypes) {
         if (info.kind == UserTypeKind::Concept) {
@@ -1497,7 +1489,6 @@ void LLVMCompiler::createUserTypes() {
             }
             namespaceStack.push_back(info.namespace_path.substr(start));
         }
-        llvm::StructType* classTy = genericiseOrFindClass(mapKey);
         std::unordered_map<std::string, int> nameCounts;
         for (auto& method : info.classMethods) { nameCounts[method.name_tok.value]++; }
         if (info.kind != UserTypeKind::Class || !info.generics.empty()) {
@@ -1620,7 +1611,7 @@ void LLVMCompiler::createUserTypes() {
         generatePattern(mapKey, info);
     }
 }
-ParamTypeInfo toTypeInfo(const Parameter& p) {
+static ParamTypeInfo toTypeInfo(const Parameter& p) {
     ParamTypeInfo out;
 
     out.type = p.type;
@@ -1733,7 +1724,7 @@ void LLVMCompiler::cg_warn(const Position& pos, const std::string& msg, std::str
 }
 LLVMCompiler::LLVMCompiler(std::unordered_map<std::string, UserTypeInfo>& userTys, llvm::Module* mod, llvm::LLVMContext& ctx,
                            llvm::DIBuilder* diBuilder, llvm::DICompileUnit* compUnit, bool is_main)
-    : userTypes(userTys), context(ctx), diBuilder(diBuilder), compileUnit(compUnit) {
+    : context(ctx), diBuilder(diBuilder), compileUnit(compUnit), userTypes(userTys) {
     module = (mod == nullptr ? new llvm::Module("qc_module", context) : mod);
     builder = new llvm::IRBuilder<>(context);
     pointerSizeBits = module->getDataLayout().getPointerSizeInBits();
@@ -2021,7 +2012,9 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         }
     }
     bool isCharOperation = false;
-    if ((lTyStr == "char" || rTyStr == "char") && (lty->isIntegerTy() && rty->isIntegerTy()) && (op == TokenType::PLUS || op == TokenType::MINUS)) {
+    if ((lTyStr == "char" || rTyStr == "char") && (lty->isIntegerTy() && rty->isIntegerTy()) &&
+        (op == TokenType::PLUS || op == TokenType::SAT_PLUS || op == TokenType::WRAP_PLUS || op == TokenType::WRAP_MINUS ||
+         op == TokenType::SAT_MINUS || op == TokenType::MINUS)) {
         bool lIsChar = lTyStr == "char";
         bool rIsChar = rTyStr == "char";
         if (lIsChar && rIsChar) {
@@ -2202,6 +2195,84 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             return nullptr;
         }
         return isFloatTy ? builder->CreateFMul(L, R, "fmul") : builder->CreateMul(L, R, "mul");
+    case TokenType::WRAP_PLUS:
+    case TokenType::WRAP_MINUS:
+    case TokenType::WRAP_MUL: {
+        if (lty->isPointerTy() || rty->isPointerTy() || lty->isArrayTy() || rty->isArrayTy() || isFloatTy) {
+            cg_error((*bin)->op_tok.pos, "wrapping arithmetic is only valid on integer types, got " + lTyStr + " and " + rTyStr, "QC-T014");
+            return nullptr;
+        }
+        if (lty == builder->getInt1Ty() || rty == builder->getInt1Ty()) {
+            cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on bool types", "QC-T015");
+            return nullptr;
+        }
+        if (lty == builder->getIntNTy(2) || rty == builder->getIntNTy(2)) {
+            cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
+            return nullptr;
+        }
+        if (op == TokenType::WRAP_MUL && (lTyStr == "char" || rTyStr == "char")) {
+            cg_error((*bin)->op_tok.pos, "cannot perform this operation on char types", "QC-T018");
+            return nullptr;
+        }
+        llvm::Value* res = nullptr;
+        if (op == TokenType::WRAP_PLUS) {
+            res = builder->CreateAdd(L, R, "add_wrap", false, false);
+        } else if (op == TokenType::WRAP_MINUS) {
+            res = builder->CreateSub(L, R, "sub_wrap", false, false);
+        } else {
+            res = builder->CreateMul(L, R, "mul_wrap", false, false);
+        }
+        return isCharOperation ? builder->CreateTrunc(res, builder->getInt8Ty(), "trunc_char") : res;
+    }
+    case TokenType::SAT_PLUS:
+    case TokenType::SAT_MINUS:
+    case TokenType::SAT_MUL: {
+        if (lty->isPointerTy() || rty->isPointerTy() || lty->isArrayTy() || rty->isArrayTy() || isFloatTy) {
+            cg_error((*bin)->op_tok.pos, "saturating arithmetic is only valid on integer types, got " + lTyStr + " and " + rTyStr, "QC-T014");
+            return nullptr;
+        }
+        if (lty == builder->getInt1Ty() || rty == builder->getInt1Ty()) {
+            cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on bool types", "QC-T015");
+            return nullptr;
+        }
+        if (lty == builder->getIntNTy(2) || rty == builder->getIntNTy(2)) {
+            cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
+            return nullptr;
+        }
+        if (op == TokenType::SAT_MUL && (lTyStr == "char" || rTyStr == "char")) {
+            cg_error((*bin)->op_tok.pos, "cannot perform this operation on char types", "QC-T018");
+            return nullptr;
+        }
+        llvm::Type* opTy = isCharOperation ? builder->getInt8Ty() : lty;
+        llvm::Value* lhsVal = isCharOperation ? builder->CreateTrunc(L, opTy) : L;
+        llvm::Value* rhsVal = isCharOperation ? builder->CreateTrunc(R, opTy) : R;
+        if (op == TokenType::SAT_PLUS) {
+            return builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::uadd_sat : llvm::Intrinsic::sadd_sat, lhsVal, rhsVal, nullptr,
+                                                  "add_sat");
+        }
+        if (op == TokenType::SAT_MINUS) {
+            return builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::usub_sat : llvm::Intrinsic::ssub_sat, lhsVal, rhsVal, nullptr,
+                                                  "sub_sat");
+        }
+        llvm::Value* mul = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::umul_with_overflow : llvm::Intrinsic::smul_with_overflow,
+                                                          lhsVal, rhsVal, nullptr, "mul_ovf");
+        llvm::Value* product = builder->CreateExtractValue(mul, 0, "mul_prod");
+        llvm::Value* overflowed = builder->CreateExtractValue(mul, 1, "mul_did_ovf");
+        unsigned bitWidth = opTy->getIntegerBitWidth();
+        if (isUnsigned) {
+            llvm::Value* maxVal = llvm::ConstantInt::get(opTy, llvm::APInt::getMaxValue(bitWidth));
+            return builder->CreateSelect(overflowed, maxVal, product, "umul_sat");
+        } else {
+            llvm::Value* zero = llvm::ConstantInt::get(opTy, 0);
+            llvm::Value* lhsNeg = builder->CreateICmpSLT(lhsVal, zero);
+            llvm::Value* rhsNeg = builder->CreateICmpSLT(rhsVal, zero);
+            llvm::Value* resNeg = builder->CreateXor(lhsNeg, rhsNeg, "res_is_neg");
+            llvm::Value* maxVal = llvm::ConstantInt::get(opTy, llvm::APInt::getSignedMaxValue(bitWidth));
+            llvm::Value* minVal = llvm::ConstantInt::get(opTy, llvm::APInt::getSignedMinValue(bitWidth));
+            llvm::Value* satBound = builder->CreateSelect(resNeg, minVal, maxVal, "sat_bound");
+            return builder->CreateSelect(overflowed, satBound, product, "smul_sat");
+        }
+    }
     case TokenType::DIV:
         if (lTyStr == "char" || rTyStr == "char") {
             cg_error((*bin)->op_tok.pos, "cannot perform this operation on char types", "QC-T018");
@@ -2256,13 +2327,33 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
     case TokenType::RSHIFT:
     case TokenType::LSHIFT:
     case TokenType::LOGICAL_RSHIFT:
+    case TokenType::SAT_LSH: {
         if (isFloatTy) {
             cg_error((*bin)->op_tok.pos, "cannot perform shifts on float/double types", "QC-T022");
             return nullptr;
         }
+        if ((*bin)->op_tok.type == TokenType::SAT_LSH) {
+            if (lty->isPointerTy() || rty->isPointerTy() || lty->isArrayTy() || rty->isArrayTy()) {
+                cg_error((*bin)->op_tok.pos, "saturating shift is only valid on integer types, got " + lTyStr + " and " + rTyStr, "QC-T014");
+                return nullptr;
+            }
+            if (lty == builder->getInt1Ty() || rty == builder->getInt1Ty()) {
+                cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on bool types", "QC-T015");
+                return nullptr;
+            }
+            if (lty == builder->getIntNTy(2) || rty == builder->getIntNTy(2)) {
+                cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
+                return nullptr;
+            }
+            llvm::Value* shiftAmt = R;
+            if (rty != lty) { shiftAmt = builder->CreateIntCast(R, lty, false, "shl_amt_cast"); }
+            llvm::Intrinsic::ID id = !isUnsigned ? llvm::Intrinsic::sshl_sat : llvm::Intrinsic::ushl_sat;
+            return builder->CreateBinaryIntrinsic(id, L, shiftAmt, nullptr, "shl_sat");
+        }
         if ((*bin)->op_tok.type == TokenType::LSHIFT) return builder->CreateShl(L, R, "shltmp");
         if ((*bin)->op_tok.type == TokenType::RSHIFT) return builder->CreateAShr(L, R, "ashrtmp");
         return builder->CreateLShr(L, R, "lshrtmp");
+    }
     case TokenType::L_ROT:
     case TokenType::R_ROT:
         if (isFloatTy) {
@@ -2334,7 +2425,6 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                  "QC-W014");
             return (op == TokenType::EQ_TO) ? builder->CreateFCmpOEQ(L, R, "fcmpeq") : builder->CreateFCmpONE(L, R, "fcmpne");
         }
-        auto isStringLike = [](const std::string& type) { return type == "char*" || type == "char[]"; };
         if (lty->isPointerTy() && rty->isPointerTy()) {
             return op == TokenType::EQ_TO ? builder->CreateICmpEQ(L, R, "ptr_eq") : builder->CreateICmpNE(L, R, "ptr_ne");
         }
@@ -2668,22 +2758,26 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
         llvm::AllocaInst* instance = createEntryAlloca(name, classTy);
         if (config.debug_symbols) insertDebugVar(instance, debugVar, location);
         if ((*va)->value_node.index() == 0) {
-            llvm::Value* zeroVal = llvm::ConstantAggregateZero::get(classTy);
-            builder->CreateStore(zeroVal, instance, isVolatile);
-            auto vtableIt = vtables.find(qcType);
-            if (vtableIt != vtables.end()) {
-                llvm::Value* vptrField = builder->CreateStructGEP(classTy, instance, 0, "vptr_field");
-                builder->CreateStore(vtableIt->second, vptrField);
-            }
-            for (auto& method : userTypeIt->second.classMethods) {
-                if (method.is_constructor && method.params.empty()) {
-                    llvm::Function* ctor = findMethodOverload(buildMangledName(qcType, genericParams), method.name_tok.value, {});
-                    if (ctor) {
-                        std::vector<llvm::Value*> args = {instance};
-                        builder->CreateCall(ctor, args);
-                    }
-                    break;
+            if (builder->GetInsertBlock()) {
+                llvm::Value* zeroVal = llvm::ConstantAggregateZero::get(classTy);
+                builder->CreateStore(zeroVal, instance, isVolatile);
+                auto vtableIt = vtables.find(qcType);
+                if (vtableIt != vtables.end()) {
+                    llvm::Value* vptrField = builder->CreateStructGEP(classTy, instance, 0, "vptr_field");
+                    builder->CreateStore(vtableIt->second, vptrField);
                 }
+                for (auto& method : userTypeIt->second.classMethods) {
+                    if (method.is_constructor && method.params.empty()) {
+                        llvm::Function* ctor = findMethodOverload(buildMangledName(qcType, genericParams), method.name_tok.value, {});
+                        if (ctor) {
+                            std::vector<llvm::Value*> args = {instance};
+                            builder->CreateCall(ctor, args);
+                        }
+                        break;
+                    }
+                }
+            } else if (llvm::GlobalVariable* constant = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+                constant->setInitializer(llvm::ConstantAggregateZero::get(classTy));
             }
             locals[fullName] = instance;
             varTypes[fullName] = qcType;
@@ -2967,22 +3061,26 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
         llvm::AllocaInst* instance = createEntryAlloca(name, classTy);
         if (config.debug_symbols) insertDebugVar(instance, debugVar, location);
         if ((*va)->value_node.index() == 0) {
-            llvm::Value* zeroVal = llvm::ConstantAggregateZero::get(classTy);
-            builder->CreateStore(zeroVal, instance, isVolatile);
-            auto vtableIt = vtables.find(qcType);
-            if (vtableIt != vtables.end()) {
-                llvm::Value* vptrField = builder->CreateStructGEP(classTy, instance, 0, "vptr_field");
-                builder->CreateStore(vtableIt->second, vptrField);
-            }
-            for (auto& method : userTypeIt->second.classMethods) {
-                if (method.is_constructor && method.params.empty()) {
-                    llvm::Function* ctor = findMethodOverload(qcType, method.name_tok.value, {});
-                    if (ctor) {
-                        std::vector<llvm::Value*> args = {instance};
-                        builder->CreateCall(ctor, args);
-                    }
-                    break;
+            if (builder->GetInsertBlock()) {
+                llvm::Value* zeroVal = llvm::ConstantAggregateZero::get(classTy);
+                builder->CreateStore(zeroVal, instance, isVolatile);
+                auto vtableIt = vtables.find(qcType);
+                if (vtableIt != vtables.end()) {
+                    llvm::Value* vptrField = builder->CreateStructGEP(classTy, instance, 0, "vptr_field");
+                    builder->CreateStore(vtableIt->second, vptrField);
                 }
+                for (auto& method : userTypeIt->second.classMethods) {
+                    if (method.is_constructor && method.params.empty()) {
+                        llvm::Function* ctor = findMethodOverload(qcType, method.name_tok.value, {});
+                        if (ctor) {
+                            std::vector<llvm::Value*> args = {instance};
+                            builder->CreateCall(ctor, args);
+                        }
+                        break;
+                    }
+                }
+            } else if (llvm::GlobalVariable* constant = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+                constant->setInitializer(llvm::ConstantAggregateZero::get(classTy));
             }
             locals[fullName] = instance;
             varTypes[fullName] = qcType;
@@ -3164,7 +3262,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 varTypes[fullName] = qcType;
                 return nullptr;
             }
-            int tag = findUnionVariantTag(saved_qc_type, (*va)->value_node, rhs);
+            int tag = findUnionVariantTag(saved_qc_type, rhs);
             if (tag == -1) {
                 cg_error((*va)->var_name_tok.pos, "value does not match any variant of union " + qcType, "QC-S143");
                 return nullptr;
@@ -3293,7 +3391,6 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             llvm::Value* rhs = emitExpr((*va)->value_node);
             if (rhs) {
                 if (llvm::Constant* constantRHS = llvm::dyn_cast<llvm::Constant>(rhs)) {
-                    auto* srcType = constantRHS->getType();
                     auto* dstType = gv->getValueType();
                     auto opcode = llvm::CastInst::getCastOpcode(constantRHS, false, dstType, false);
                     gv->setInitializer(llvm::ConstantExpr::getCast(opcode, constantRHS, dstType));
@@ -3326,7 +3423,6 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
         }
         return nullptr;
     }
-    bool isUnsigned = is_unsigned_type(resolveVarType(fullName));
     llvm::Type* srcTy = rhs->getType();
     if (!destTy) return nullptr;
     if (srcTy != destTy) {
@@ -3408,6 +3504,7 @@ llvm::Value* LLVMCompiler::emitVarAccess(VarAccessNode* const* acc) {
 llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
     setDebugLocation((*asn)->getPos());
     if (auto va = std::get_if<VarAccessNode*>(&(*asn)->target)) {
+        if ((*va)->var_name_tok.value == "_") return emitExpr((*asn)->value);
         if (!resolveVarConsts((*va)->var_name_tok.value).empty()) {
             if (resolveVarConsts((*va)->var_name_tok.value).back()) {
                 cg_error(get_pos(*va), "attempted to reassign a constant variable " + (*va)->var_name_tok.value, "QC-CNST");
@@ -3437,7 +3534,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                     cg_error(get_pos(*propAccess), "tuple indicies must be a integer", "QC-TPL0");
                     return nullptr;
                 }
-                size_t fieldIdx = std::stoull(fieldName);
+                fieldIdx = std::stoull(fieldName);
                 if (structTy->getNumElements() <= fieldIdx) {
                     cg_error(get_pos(*propAccess), "tuple indice too big for tuple", "QC-TPL1");
                     cg_note(get_pos(*propAccess), "tuple has " + std::to_string(structTy->getNumElements()) + " fields, got " + fieldName);
@@ -3508,7 +3605,72 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 case TokenType::RROT_EQ:
                     rhsVal = builder->CreateIntrinsic(llvm::Intrinsic::fshr, {oldVal->getType()}, {oldVal, oldVal, rhsVal});
                     break;
-
+                case TokenType::WRAP_PLUS_EQ:
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform wrapping arithmetic on float types", "QC-T014");
+                        return nullptr;
+                    }
+                    rhsVal = builder->CreateAdd(oldVal, rhsVal, "add_wrap", false, false);
+                    break;
+                case TokenType::WRAP_MINUS_EQ:
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform wrapping arithmetic on float types", "QC-T014");
+                        return nullptr;
+                    }
+                    rhsVal = builder->CreateSub(oldVal, rhsVal, "sub_wrap", false, false);
+                    break;
+                case TokenType::WRAP_MUL_EQ:
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform wrapping arithmetic on float types", "QC-T014");
+                        return nullptr;
+                    }
+                    rhsVal = builder->CreateMul(oldVal, rhsVal, "mul_wrap", false, false);
+                    break;
+                case TokenType::SAT_PLUS_EQ:
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform saturating arithmetic on float types", "QC-T014");
+                        return nullptr;
+                    }
+                    rhsVal = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::uadd_sat : llvm::Intrinsic::sadd_sat, oldVal, rhsVal);
+                    break;
+                case TokenType::SAT_MINUS_EQ:
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform saturating arithmetic on float types", "QC-T014");
+                        return nullptr;
+                    }
+                    rhsVal = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::usub_sat : llvm::Intrinsic::ssub_sat, oldVal, rhsVal);
+                    break;
+                case TokenType::SAT_LSH_EQ: {
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform shifts on float/double types", "QC-T022");
+                        return nullptr;
+                    }
+                    llvm::Value* amt = (rhsVal->getType() != oldVal->getType()) ? builder->CreateIntCast(rhsVal, oldVal->getType(), false) : rhsVal;
+                    rhsVal = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::ushl_sat : llvm::Intrinsic::sshl_sat, oldVal, amt);
+                    break;
+                }
+                case TokenType::SAT_MUL_EQ: {
+                    if (isFloat) {
+                        cg_error((*asn)->op_tok.pos, "cannot perform saturating arithmetic on float types", "QC-T014");
+                        return nullptr;
+                    }
+                    llvm::Value* ovf = builder->CreateBinaryIntrinsic(
+                        isUnsigned ? llvm::Intrinsic::umul_with_overflow : llvm::Intrinsic::smul_with_overflow, oldVal, rhsVal);
+                    llvm::Value* prod = builder->CreateExtractValue(ovf, 0);
+                    llvm::Value* didOvf = builder->CreateExtractValue(ovf, 1);
+                    llvm::Type* ty = oldVal->getType();
+                    unsigned bw = ty->getIntegerBitWidth();
+                    if (isUnsigned) {
+                        rhsVal = builder->CreateSelect(didOvf, llvm::ConstantInt::get(ty, llvm::APInt::getMaxValue(bw)), prod);
+                    } else {
+                        llvm::Value* zero = llvm::ConstantInt::get(ty, 0);
+                        llvm::Value* neg = builder->CreateXor(builder->CreateICmpSLT(oldVal, zero), builder->CreateICmpSLT(rhsVal, zero));
+                        llvm::Value* bound = builder->CreateSelect(neg, llvm::ConstantInt::get(ty, llvm::APInt::getSignedMinValue(bw)),
+                                                                   llvm::ConstantInt::get(ty, llvm::APInt::getSignedMaxValue(bw)));
+                        rhsVal = builder->CreateSelect(didOvf, bound, prod);
+                    }
+                    break;
+                }
                 default: break;
                 }
             }
@@ -3689,7 +3851,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 builder->CreateStore(rhs, alloc, resolveVolatileVar(name));
                 return rhs;
             }
-            int tag = findUnionVariantTag(unionName, (*asn)->value, rhs);
+            int tag = findUnionVariantTag(unionName, rhs);
             if (tag == -1) { continue; }
             auto member = genericiseOrFindUnion(unionName).members[tag];
             std::string baseType = member.type;
@@ -3823,8 +3985,6 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 for (auto& method : userTypes.at(baseTypeName(baseTypeName(className))).classMethods) {
                     if (method.is_constructor || (method.name_tok.value != getCombinationalOperatorMethodName((*asn)->op_tok.type))) continue;
                     int score = 0;
-                    size_t argCount = 1;
-                    size_t paramCount = 1;
                     if (srcTy == destTy) {
                         score += 3;
                     } else if ((srcTy->isIntegerTy() || srcTy->isFloatTy() || srcTy->isDoubleTy()) &&
@@ -4026,6 +4186,76 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
     case TokenType::BIT_X_EQ: newVal = builder->CreateXor(oldVal, rhsVal, "xor"); break;
     case TokenType::LROT_EQ: newVal = builder->CreateIntrinsic(llvm::Intrinsic::fshl, {oldVal->getType()}, {oldVal, oldVal, rhsVal}); break;
     case TokenType::RROT_EQ: newVal = builder->CreateIntrinsic(llvm::Intrinsic::fshr, {oldVal->getType()}, {oldVal, oldVal, rhsVal}); break;
+    case TokenType::WRAP_PLUS_EQ:
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform wrapping arithmetic on float types", "QC-T014");
+            return nullptr;
+        }
+        newVal = builder->CreateAdd(oldVal, rhsVal, "add_wrap", false, false);
+        break;
+    case TokenType::WRAP_MINUS_EQ:
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform wrapping arithmetic on float types", "QC-T014");
+            return nullptr;
+        }
+        newVal = builder->CreateSub(oldVal, rhsVal, "sub_wrap", false, false);
+        break;
+    case TokenType::WRAP_MUL_EQ:
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform wrapping arithmetic on float types", "QC-T014");
+            return nullptr;
+        }
+        newVal = builder->CreateMul(oldVal, rhsVal, "mul_wrap", false, false);
+        break;
+    case TokenType::SAT_PLUS_EQ:
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform saturating arithmetic on float types", "QC-T014");
+            return nullptr;
+        }
+        newVal = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::uadd_sat : llvm::Intrinsic::sadd_sat, oldVal, rhsVal, nullptr,
+                                                "add_sat");
+        break;
+    case TokenType::SAT_MINUS_EQ:
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform saturating arithmetic on float types", "QC-T014");
+            return nullptr;
+        }
+        newVal = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::usub_sat : llvm::Intrinsic::ssub_sat, oldVal, rhsVal, nullptr,
+                                                "sub_sat");
+        break;
+    case TokenType::SAT_LSH_EQ: {
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform shifts on float/double types", "QC-T022");
+            return nullptr;
+        }
+        llvm::Value* amt = (rhsVal->getType() != oldVal->getType()) ? builder->CreateIntCast(rhsVal, oldVal->getType(), false, "shl_amt_cast")
+                                                                    : rhsVal;
+        newVal = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::ushl_sat : llvm::Intrinsic::sshl_sat, oldVal, amt, nullptr, "shl_sat");
+        break;
+    }
+    case TokenType::SAT_MUL_EQ: {
+        if (isFloatTy) {
+            cg_error((*asn)->op_tok.pos, "cannot perform saturating arithmetic on float types", "QC-T014");
+            return nullptr;
+        }
+        llvm::Value* ovf = builder->CreateBinaryIntrinsic(isUnsigned ? llvm::Intrinsic::umul_with_overflow : llvm::Intrinsic::smul_with_overflow,
+                                                          oldVal, rhsVal, nullptr, "mul_ovf");
+        llvm::Value* prod = builder->CreateExtractValue(ovf, 0, "mul_prod");
+        llvm::Value* didOvf = builder->CreateExtractValue(ovf, 1, "mul_did_ovf");
+        llvm::Type* ty = oldVal->getType();
+        unsigned bw = ty->getIntegerBitWidth();
+        if (isUnsigned) {
+            newVal = builder->CreateSelect(didOvf, llvm::ConstantInt::get(ty, llvm::APInt::getMaxValue(bw)), prod, "umul_sat");
+        } else {
+            llvm::Value* zero = llvm::ConstantInt::get(ty, 0);
+            llvm::Value* neg = builder->CreateXor(builder->CreateICmpSLT(oldVal, zero), builder->CreateICmpSLT(rhsVal, zero));
+            llvm::Value* bound = builder->CreateSelect(neg, llvm::ConstantInt::get(ty, llvm::APInt::getSignedMinValue(bw)),
+                                                       llvm::ConstantInt::get(ty, llvm::APInt::getSignedMaxValue(bw)), "sat_bound");
+            newVal = builder->CreateSelect(didOvf, bound, prod, "smul_sat");
+        }
+        break;
+    }
+
     default: cg_error((*asn)->op_tok.pos, "unsupported assignment operator.", "QC-S160"); return nullptr;
     }
     builder->CreateStore(newVal, alloc, resolveVolatileVar(name));
@@ -4034,7 +4264,6 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
 llvm::Value* LLVMCompiler::emitUnaryOp(UnaryOpNode* const* unary) {
     setDebugLocation((*unary)->getPos());
     bool isPostfix = (*unary)->is_postfix;
-    TokenType op = (*unary)->op_tok.type;
     if ((*unary)->op_tok.type == TokenType::INCREMENT || (*unary)->op_tok.type == TokenType::DECREMENT) {
         llvm::Value* lhs = emitLValue((*unary)->node);
         if (!lhs) return nullptr;
@@ -4132,6 +4361,18 @@ llvm::Value* LLVMCompiler::emitUnaryOp(UnaryOpNode* const* unary) {
             return builder->CreateFNeg(operand, "fneg");
         } else {
             cg_error((*unary)->op_tok.pos, "- requires numeric operand", "QC-S162");
+            return nullptr;
+        }
+    }
+    if ((*unary)->op_tok.type == TokenType::WRAP_MINUS) {
+        if (operandTy->isIntegerTy()) {
+            if (operandTy == builder->getInt1Ty() || operandTy == builder->getIntNTy(2)) {
+                cg_error((*unary)->op_tok.pos, "-% cannot be performed on bool/qbool types", "QC-S162");
+                return nullptr;
+            }
+            return builder->CreateNeg(operand, "neg_wrap", false);
+        } else {
+            cg_error((*unary)->op_tok.pos, "-% requires integer operand", "QC-S162");
             return nullptr;
         }
     }
@@ -4417,23 +4658,15 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
         llvm::ArrayType* arrTy = llvm::ArrayType::get(elemType, ci->getZExtValue());
         return llvm::ConstantAggregateZero::get(arrTy);
     }
-
-    llvm::Value* totalSize = builder->getInt32(0);
-
-    for (auto& elem : (*arrLit)->elements) { totalSize = builder->CreateAdd(totalSize, builder->getInt32(1)); }
-
     std::vector<llvm::Value*> allElements;
     for (auto& elem : (*arrLit)->elements) {
         llvm::Value* v = emitExpr(elem);
         if (v) allElements.push_back(v);
     }
-
     if (allElements.empty()) return nullptr;
-
     llvm::Value* firstElem = allElements[0];
     llvm::Type* elemTy = firstElem->getType();
     size_t arraySize = allElements.size();
-
     std::vector<llvm::Constant*> constElems;
     bool allConst = true;
     for (auto* v : allElements) {
@@ -4448,15 +4681,12 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
             break;
         }
     }
-
     if (allConst) {
         llvm::ArrayType* arrTy = llvm::ArrayType::get(elemTy, arraySize);
         return llvm::ConstantArray::get(arrTy, constElems);
     }
-
     llvm::ArrayType* arrTy = llvm::ArrayType::get(elemTy, arraySize);
     llvm::AllocaInst* alloc = createEntryAlloca("arr_lit", arrTy);
-
     for (size_t i = 0; i < allElements.size(); i++) {
         std::vector<llvm::Value*> indices = {builder->getInt32(0), builder->getInt32(i)};
         llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, alloc, indices, "arr_elem_ptr");
@@ -4522,11 +4752,13 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     if (isVariadic) {
                         size_t numFixedParams = info->params.size() - 1;
                         std::vector<llvm::Value*> varVals;
+                        std::vector<std::string> varArgTypes;
                         if (args.size() > numFixedParams) {
                             varVals.assign(args.begin() + numFixedParams, args.end());
                             args.resize(numFixedParams);
                         }
-                        args.push_back(packVariadicArgs(varVals, argTypes));
+                        if (argTypes.size() > numFixedParams) { varArgTypes.assign(argTypes.begin() + numFixedParams, argTypes.end()); }
+                        args.push_back(packVariadicArgs(varVals, varArgTypes));
                     }
                     llvm::Function* opMethod = findMethodOverload(className, "operator()", args, argTypes);
                     if (!opMethod) {
@@ -4603,8 +4835,10 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 if (funcDef->params.size() > 0 && funcDef->params.back().type.value == "...") {
                     size_t fixedCount = funcDef->params.size() - 1;
                     std::vector<llvm::Value*> varVals(argValues.begin() + fixedCount, argValues.end());
+                    std::vector<std::string> varArgTypes;
+                    if (argTypes.size() > fixedCount) { varArgTypes.assign(argTypes.begin() + fixedCount, argTypes.end()); }
                     argValues.resize(fixedCount);
-                    argValues.push_back(packVariadicArgs(varVals, argTypes));
+                    argValues.push_back(packVariadicArgs(varVals, varArgTypes));
                 }
                 return builder->CreateCall(fn, argValues);
             }
@@ -4687,8 +4921,10 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 if (isCtorVariadic) {
                     size_t fixedCount = ctorInfo->params.size();
                     std::vector<llvm::Value*> varVals(ctorArgs.begin() + fixedCount, ctorArgs.end());
+                    std::vector<std::string> varArgTypes;
+                    if (arg_types.size() > fixedCount) { varArgTypes.assign(arg_types.begin() + fixedCount, arg_types.end()); }
                     ctorArgs.resize(fixedCount);
-                    ctorArgs.push_back(packVariadicArgs(varVals, arg_types));
+                    ctorArgs.push_back(packVariadicArgs(varVals, varArgTypes));
                 }
                 std::vector<std::string> paramTypes;
                 if (ctorInfo) {
@@ -5272,8 +5508,6 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a compile-time string: " + funcName, "QC-S217");
                     return nullptr;
                 }
-                int outputs = 0;
-                int inputs = 0;
                 std::string asm_text = data->tok.value;
                 std::vector<AsmOp> output_ops;
                 std::vector<AsmOp> input_ops;
@@ -5286,7 +5520,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
       };  */
                 bool isATT = false;
                 std::string finalized = "";
-                for (int i = 0; i < asm_text.length(); i++) {
+                for (size_t i = 0; i < asm_text.length(); i++) {
                     char c = asm_text[i];
                     if (i == 0 && c == ';') {
                         if (!(i + 2 >= asm_text.size())) { isATT = asm_text[i + 1] == 'A' && asm_text[i + 2] == 'T' && asm_text[i + 3] == 'T'; }
@@ -5346,10 +5580,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                         }
                         op.kind = kind;
                         if (op.isOutput || op.isRW) {
-                            outputs++;
                             output_ops.push_back(op);
                         } else {
-                            inputs++;
                             input_ops.push_back(op);
                         }
                     }
@@ -5446,12 +5678,11 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 std::vector<llvm::Value*> output_ptrs;
                 std::vector<llvm::Type*> output_types;
                 for (auto& [idx, op] : unique_inputs) {
-                    int arg_pos = idx + 1;
-                    if (arg_pos >= call.arg_nodes.size() - 1) {
+                    if (idx + 1 >= call.arg_nodes.size() - 1) {
                         cg_error((*varAccess)->var_name_tok.pos, "asm input index out of range", "QC-S230");
                         return nullptr;
                     }
-                    auto it = std::next(call.arg_nodes.begin(), arg_pos);
+                    auto it = std::next(call.arg_nodes.begin(), idx + 1);
                     llvm::Value* val = (op.kind == 'm' ? emitLValue(*it) : emitExpr(*it));
                     if (!val) return nullptr;
                     input_values.push_back(val);
@@ -5459,8 +5690,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 }
                 std::vector<std::pair<unsigned, llvm::Type*>> memory_element_types;
                 for (auto& [idx, op] : unique_outputs) {
-                    int arg_pos = idx + 1;
-                    auto it = std::next(call.arg_nodes.begin(), arg_pos);
+                    auto it = std::next(call.arg_nodes.begin(), idx + 1);
                     llvm::Value* out_ptr = emitLValue(*it);
                     if (!out_ptr) return nullptr;
                     if (op.kind == 'm') {
@@ -5676,11 +5906,13 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 if (isVariadic) {
                     size_t numFixedParams = info->params.size() - 1;
                     std::vector<llvm::Value*> varVals;
+                    std::vector<std::string> varArgTypes;
                     if (args.size() > numFixedParams) {
                         varVals.assign(args.begin() + numFixedParams, args.end());
                         args.resize(numFixedParams);
                     }
-                    args.push_back(packVariadicArgs(varVals, argTypes));
+                    if (argTypes.size() > numFixedParams) { varArgTypes.assign(argTypes.begin() + numFixedParams, argTypes.end()); }
+                    args.push_back(packVariadicArgs(varVals, varArgTypes));
                 }
                 llvm::Function* opMethod = findMethodOverload(className, "operator()", args, argTypes);
                 if (!opMethod) {
@@ -5754,7 +5986,6 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
     }
     if (!paramTypeStrings.empty() && paramTypeStrings.back() == "...") {
         if (lastVarName == "<varadic>") {
-
         } else {
             size_t num_fixed_args = paramTypeStrings.size() - 1;
             if (args.size() < num_fixed_args) {
@@ -5762,46 +5993,14 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 return nullptr;
             }
             std::vector<llvm::Value*> var_vals(args.begin() + num_fixed_args, args.end());
-            args.resize(num_fixed_args);
-            llvm::Value* args_cnt = builder->getInt32(var_vals.size());
-            llvm::Value* items_array = builder->CreateAlloca(builder->getPtrTy(), args_cnt, "varadics_array");
-            for (size_t i = 0; i < var_vals.size(); ++i) {
-                llvm::Value* index = builder->getInt32(i);
-                llvm::Value* element_ptr = builder->CreateGEP(builder->getPtrTy(), items_array, index);
-                llvm::Value* ValueToStore = var_vals[i];
-                llvm::Type* valTy = ValueToStore->getType();
-                if (valTy->isIntegerTy()) {
-                    llvm::IntegerType* intPtrTy = builder->getIntNTy(getPtrSize());
-                    unsigned bits = valTy->getIntegerBitWidth();
-                    if (bits < getPtrSize()) {
-                        ValueToStore = paramTypeStrings.size() > i && !is_unsigned_type(paramTypeStrings[i])
-                                           ? builder->CreateSExt(ValueToStore, intPtrTy, "vararg_sext")
-                                           : builder->CreateZExt(ValueToStore, intPtrTy, "vararg_zext");
-                    } else if (bits > getPtrSize()) {
-                        ValueToStore = builder->CreateTrunc(ValueToStore, intPtrTy, "vararg_trunc");
-                    }
-                    ValueToStore = builder->CreateIntToPtr(ValueToStore, builder->getPtrTy(), "vararg_int_to_ptr");
-                } else if (valTy->isFloatingPointTy()) {
-                    llvm::Value* Int64Bits = nullptr;
-                    if (valTy->isFloatTy()) {
-                        ValueToStore = builder->CreateFPExt(ValueToStore, builder->getDoubleTy());
-                        Int64Bits = builder->CreateBitCast(ValueToStore, builder->getIntNTy(getPtrSize()), "float_to_i64");
-                    } else {
-                        Int64Bits = builder->CreateBitCast(ValueToStore, builder->getIntNTy(getPtrSize()), "double_to_i64");
-                    }
-                    ValueToStore = builder->CreateIntToPtr(Int64Bits, builder->getPtrTy(), "fp_bits_to_ptr");
+            std::vector<std::string> var_arg_types;
+            if (call.arg_nodes.size() > num_fixed_args) {
+                for (auto it = std::next(call.arg_nodes.begin(), num_fixed_args); it != call.arg_nodes.end(); ++it) {
+                    var_arg_types.push_back(resolveTypeName(getExpressionType(*it, false), false));
                 }
-                builder->CreateStore(ValueToStore, element_ptr);
             }
-            llvm::StructType* VaradicStructTy = llvm::StructType::get(context, {builder->getPtrTy(), builder->getInt32Ty(), builder->getInt32Ty()});
-            llvm::Value* variadic_struct = builder->CreateAlloca(VaradicStructTy, nullptr, "variadic_struct");
-            llvm::Value* Field0Ptr = builder->CreateStructGEP(VaradicStructTy, variadic_struct, 0);
-            builder->CreateStore(items_array, Field0Ptr);
-            llvm::Value* Field1Ptr = builder->CreateStructGEP(VaradicStructTy, variadic_struct, 1);
-            builder->CreateStore(args_cnt, Field1Ptr);
-            llvm::Value* Field2Ptr = builder->CreateStructGEP(VaradicStructTy, variadic_struct, 2);
-            builder->CreateStore(builder->getInt32(0), Field2Ptr);
-            args.push_back(variadic_struct);
+            args.resize(num_fixed_args);
+            args.push_back(packVariadicArgs(var_vals, var_arg_types));
         }
     }
     if (defIt != functionDefs.end()) {
@@ -5958,6 +6157,10 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
             return nullptr;
         }
         llvm::Value* idx = emitExpr(arrAcc->indices[arrAcc->indices.size() - 1]);
+        if (!base || !base->getType()->isPointerTy()) {
+            cg_error(get_pos(arrAcc), "cannot indice a non-pointer non-array", "QC-T051");
+            return nullptr;
+        }
         llvm::Value* elemPtr = builder->CreateGEP(elemTy, base, idx, "arr_elem_ptr");
         return builder->CreateLoad(elemTy, elemPtr, "arr_elem");
     }
@@ -6222,7 +6425,6 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
     } else if (auto propAcc = safe_get<PropertyAccessNode>((*call)->base)) {
         llvm::Value* baseAddr = emitLValue(*(propAcc->base), true);
         std::string ownerClass = getExpressionType(*(propAcc->base));
-        llvm::Type* baseTy = baseAddr->getType();
         llvm::StructType* structType;
         if (genericClasses[baseTypeName(ownerClass)]) {
             structType = generateGenericClass(baseTypeName(ownerClass), userTypes.find(baseTypeName(ownerClass))->second,
@@ -6348,8 +6550,10 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
             if (funcDef->params.size() > 0 && funcDef->params.back().type.value == "...") {
                 size_t fixedCount = funcDef->params.size() - 1;
                 std::vector<llvm::Value*> varVals(argValues.begin() + fixedCount, argValues.end());
+                std::vector<std::string> varArgTypes;
+                if (argTypes.size() > fixedCount) { varArgTypes.assign(argTypes.begin() + fixedCount, argTypes.end()); }
                 argValues.resize(fixedCount);
-                argValues.push_back(packVariadicArgs(varVals, argTypes));
+                argValues.push_back(packVariadicArgs(varVals, varArgTypes));
             }
             if (!fn) {
                 cg_error((*call)->method_name.pos, "method '" + methodName + "' not found on type '" + targetClass + "'", "QC-T052");
@@ -6643,7 +6847,7 @@ llvm::Value* LLVMCompiler::emitExpr(const AnyNode& node) {
             return nullptr;
         }
         return nullptr;
-    } else if (auto ref = std::get_if<NullptrNode>(&node)) {
+    } else if (std::holds_alternative<NullptrNode>(node)) {
         return llvm::ConstantPointerNull::get(llvm::PointerType::get(context, 0));
     } else if (auto mn = std::get_if<ModifierNode*>(&node)) {
         return emitModifierNode(*mn);
@@ -6661,10 +6865,39 @@ llvm::Value* LLVMCompiler::emitExpr(const AnyNode& node) {
         return emitTry(trys);
     } else if (CatchNode* catchs = safe_get<CatchNode>(node)) {
         return emitCatch(catchs);
+    } else if (auto stmts = safe_get<StatementsNode>(node)) {
+        setDebugLocation(get_pos(node));
+        llvm::Value* stmt_out = nullptr;
+        if (stmts->is_scoped) enterScope();
+        for (auto& stmt : stmts->statements) {
+            if (LabelNode* label = std::get_if<LabelNode>(&stmt)) {
+                if (scope_labels.count(label->name.value) || all_labels.count(label->name.value)) {
+                    warn("shadow", get_pos(*label), "attempted to shadow label " + label->name.value, "QC-W022");
+                }
+                llvm::BasicBlock* bb = llvm::BasicBlock::Create(context, label->name.value, currentFunction);
+                scope_labels[label->name.value] = std::make_pair(bb, defersStack.size());
+                all_labels[label->name.value] = std::make_pair(bb, defersStack.size());
+            }
+        }
+        for (size_t i = 0; i < stmts->statements.size(); i++) {
+            if (i + 1 == stmts->statements.size())
+                emitStmt(stmts->statements[i], &stmt_out);
+            else
+                emitStmt(stmts->statements[i]);
+        }
+        if (stmts->is_scoped) exitScope();
+        if (!stmt_out) {
+            if (builder->GetInsertBlock()->hasTerminator()) {
+                return nullptr;
+            }
+            cg_error(get_pos(stmts), "final line of statement expression was not a expression", "QC-STM2");
+            return nullptr;
+        }
+        return stmt_out;
     }
     return nullptr;
 }
-int LLVMCompiler::findUnionVariantTag(const std::string& unionName, AnyNode& valueNode, llvm::Value* val) {
+int LLVMCompiler::findUnionVariantTag(const std::string& unionName, llvm::Value* val) {
     std::vector<UnionMember> members;
     if (UserTypeInfo info = genericiseOrFindUnion(unionName); info.kind != UserTypeKind::Struct)
         members = info.members;
@@ -6824,7 +7057,7 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
         func->addFnAttr(llvm::Attribute::OptimizeNone);
         func->addFnAttr("noipa");
     }
-    for (int i = 0; i < fTy->getNumParams(); i++) {
+    for (size_t i = 0; i < fTy->getNumParams(); i++) {
         auto it = fn.params.begin();
         std::advance(it, i);
         if (it->type.value.starts_with("out ")) {
@@ -6958,7 +7191,7 @@ void LLVMCompiler::emitMultiRet(MultiReturnNode* mret) {
         if (!isUnionType(srcTy)) {
             std::string unionName;
             if (isUnionType(destTy, &unionName)) {
-                int tag = findUnionVariantTag(unionName, mret->values[i], val);
+                int tag = findUnionVariantTag(unionName, val);
                 if (tag == -1) {
                     cg_error(mret->pos, "return value doesn't match union variant", "QC-S263");
                     return;
@@ -7051,7 +7284,7 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
     llvm::Type* srcTy = v->getType();
     for (auto& [unionName, unionTy] : unionTypes) {
         if (!isUnionType(srcTy) && destTy == unionTy) {
-            int tag = findUnionVariantTag(unionName, ret->value, v);
+            int tag = findUnionVariantTag(unionName, v);
             if (tag == -1) {
                 cg_error(ret->pos, "return value doesn't match union variant", "QC-S263");
                 return;
@@ -7073,9 +7306,9 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
     }
     if (isUnionType(destTy)) {
         if (errdefersExist()) {
-            llvm::Value *cond = builder->CreateICmpNE(builder->CreateExtractValue(v, 0), builder->getInt32(0));
-            llvm::BasicBlock *bad = llvm::BasicBlock::Create(context, "errdefer.err", currentFunction);
-            llvm::BasicBlock *ok = llvm::BasicBlock::Create(context, "errdefer.ok", currentFunction);
+            llvm::Value* cond = builder->CreateICmpNE(builder->CreateExtractValue(v, 0), builder->getInt32(0));
+            llvm::BasicBlock* bad = llvm::BasicBlock::Create(context, "errdefer.err", currentFunction);
+            llvm::BasicBlock* ok = llvm::BasicBlock::Create(context, "errdefer.ok", currentFunction);
             builder->CreateCondBr(cond, bad, ok);
             builder->SetInsertPoint(bad);
             emitErrdefers();
@@ -7109,7 +7342,6 @@ void LLVMCompiler::emitMultiVar(MultiVarDeclNode* mv) {
             while (baseType.ends_with("[]")) { baseType = baseType.substr(0, baseType.length() - 2); }
             arrayTypeStrings[name] = baseType;
         }
-        llvm::Type* srcTy = field->getType();
         llvm::Type* destTy = llvmTypeFor(typeStr);
         llvm::AllocaInst* alloc = createEntryAlloca(name, destTy);
         builder->CreateStore(field, alloc);
@@ -7825,7 +8057,6 @@ llvm::Value* LLVMCompiler::emitForeach(ForeachNode* foreach) {
     llvm::AllocaInst* iterObjAlloc = nullptr;
     std::string iterTypeName = "";
     llvm::Type* iterLLVMTy = nullptr;
-    llvm::Value* iterLoaded = nullptr;
     if (!collVal) return nullptr;
     if (isIterator) {
         auto baseInfo = userTypes.find(baseTypeName(collTypeName));
@@ -7849,7 +8080,7 @@ llvm::Value* LLVMCompiler::emitForeach(ForeachNode* foreach) {
         for (size_t i = 0; i < baseInfo->second.generics.size() && i < concreteParams.size(); i++) {
             std::string gname = baseInfo->second.generics[i].name;
             std::string gval = concreteParams[i];
-            size_t pos;
+            size_t pos = 0;
             while ((pos = iterTypeName.find(gname, pos)) != std::string::npos) {
                 size_t end = pos + gname.size();
                 bool leftOk = pos == 0 || !(std::isalnum(static_cast<unsigned char>(iterTypeName[pos - 1])) || iterTypeName[pos - 1] == '_');
@@ -7939,7 +8170,6 @@ llvm::Value* LLVMCompiler::emitForeach(ForeachNode* foreach) {
         builder->CreateStore(incVal, iterAlloc);
         builder->CreateBr(condBB);
     } else if (isIterator) {
-        iterLoaded = builder->CreateLoad(iterLLVMTy, iterObjAlloc);
         llvm::Function* nextFn = findMethodOverload(iterTypeName, "_next", {});
         llvm::Value* cur = emitMethodCall(nextFn, iterObjAlloc, {}, "_next");
         builder->CreateStore(cur, elemAlloc);
@@ -8029,7 +8259,6 @@ llvm::Value* LLVMCompiler::emitMatch(MatchNode* match_node) {
     }
     if (isFits) {
         std::vector<std::string> candidates;
-        bool first = true;
         for (auto& s : match_node->sections) {
             if (s.is_default) continue;
             const std::string& cname = !s.struct_case.first.empty() ? s.struct_case.first : s.enum_case.first;
@@ -8047,7 +8276,6 @@ llvm::Value* LLVMCompiler::emitMatch(MatchNode* match_node) {
             size_t pos = cname.find(".");
             if (candidates.empty() || candidates.back() != resolveTypeName(cname.substr(0, pos), false))
                 candidates.push_back(resolveTypeName(cname.substr(0, pos), false));
-            first = false;
         }
         if (candidates.size() != 1) {
             cg_error(get_pos(match_node), candidates.empty() ? "cannot use match on non enum non integer types" : "ambiguous pattern for these cases",
@@ -8568,31 +8796,6 @@ void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
         return;
     }
 }
-std::pair<bool, int> LLVMCompiler::checkJagged(AnyNode& node) {
-    if (auto lit = std::get_if<ArrayLiteralNode*>(&node)) {
-        if ((*lit)->elements.empty()) return {false, 0};
-
-        auto [firstJagged, firstDepth] = checkJagged((*lit)->elements[0]);
-        size_t firstSize = 0;
-        if (auto firstLit = safe_get<ArrayLiteralNode>((*lit)->elements[0])) { firstSize = firstLit->elements.size(); }
-
-        bool isJagged = firstJagged;
-        int maxDepth = firstDepth;
-
-        for (auto& elem : (*lit)->elements) {
-            auto [elemJagged, elemDepth] = checkJagged(elem);
-            maxDepth = std::max(maxDepth, elemDepth);
-            isJagged = isJagged || elemJagged;
-
-            if (auto elemLit = safe_get<ArrayLiteralNode>(elem)) {
-                if (elemLit->elements.size() != firstSize) { isJagged = true; }
-            }
-        }
-
-        return {isJagged, maxDepth + 1};
-    }
-    return {false, 0};
-}
 std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_map<std::string, FunctionSignature> visibleFunctionSignatures,
                                            std::unordered_map<std::string, FuncDefNode*> visibleFunctionDefs,
                                            std::unordered_map<std::string, std::string> visibleArrayTypeStrings,
@@ -8611,6 +8814,7 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
     this->lambdaTypes = visibleLambdaTypes;
     this->localsStack = {{}};
     this->constsStack = {{}};
+    this->specializedFunctions = visibleSpecializedFunctions;
     for (auto& [className, info] : userTypes) {
         if (info.kind != UserTypeKind::Class) continue;
         for (size_t methodIdx = 0; methodIdx < info.classMethods.size(); methodIdx++) {
@@ -8908,8 +9112,8 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
                     defersStack.clear();
                     auto savedErrdefers = errdefersStack;
                     errdefersStack.clear();
-                    llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                    llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
+                    oldSubprogram = currentSubprogram;
+                    oldDebugLoc = builder->getCurrentDebugLocation();
                     if (config.debug_symbols) {
                         setupDebugFunction(layerFunc, method.name_tok.value, method.name_tok.pos);
                         setDebugLocation(method.name_tok.pos);
@@ -8983,6 +9187,8 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
                     errdefersStack = savedErrdefers;
                     defersStack = savedDefers;
                     currentTarget = layerFunc;
+                    currentSubprogram = oldSubprogram;
+                    builder->SetCurrentDebugLocation(oldDebugLoc);
                 }
             }
             currentThis = oldThis;
