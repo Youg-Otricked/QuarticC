@@ -1,3 +1,4 @@
+*/.zig-cache
 qc/
 logs/
 *.deb
@@ -45,5 +46,3 @@ runtime_embed.cpp
 *.so
 *.dylib
 /llvm-inc/
-/zig/*
-/zig/
