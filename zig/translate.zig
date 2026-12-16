@@ -56,6 +56,7 @@ const Translator = struct {
     protos: std.ArrayList(u8) = .empty,
     type_forward_decls: std.ArrayList(u8) = .empty,
     current_return_type: []const u8 = "",
+    container_name: []const u8 = "",
     var_types: std.StringHashMapUnmanaged([]const u8) = .empty,
     fn addInclude(t: *Translator, line: []const u8) !void {
         try t.includes.put(t.allocator, line, {});
@@ -242,6 +243,8 @@ const Expr = struct {
 fn translate_stmt(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     var out = if (out_text != null) out_text.? else t.out;
     switch (t.tree.nodeTag(node)) {
+        .@"defer" => return translate_defer(t, node, out_text),
+        .@"errdefer" => return translate_errdefer(t, node, out_text),
         .@"return" => return translate_return(t, node, out_text),
         .@"continue" => return translate_continue(t, node, out_text),
         .@"break" => return translate_break(t, node, out_text),
@@ -525,6 +528,7 @@ fn inferExprType(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]cons
             }
             return "void";
         },
+        .builtin_call, .builtin_call_two, .builtin_call_comma, .builtin_call_two_comma => return try get_builtin_type(t, node, expected),
         else => return t.fail(node, "unsupported expression: {s}", .{@tagName(t.tree.nodeTag(node))}),
     }
 }
@@ -714,25 +718,16 @@ fn translate_expr(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]con
                 .ty = ty,
             };
         },
-        .call, .call_comma => {
-            const lhs, const rhs = t.tree.nodeData(node).node_and_extra;
+        .call, .call_comma, .call_one, .call_one_comma => {
+            // who knew: a full cal function.
+            var buf: [1]std.zig.Ast.Node.Index = undefined;
+            const call = t.tree.fullCall(&buf, node) orelse return t.fail(node, "cannot evaluate call", .{});
             var text: std.ArrayList(u8) = .empty;
-            try text.print(t.allocator, "{s}(", .{(try translate_expr(t, lhs, "")).text});
+            try text.print(t.allocator, "{s}(", .{(try translate_expr(t, call.ast.fn_expr, "")).text});
             var first = true;
-            const data_index = t.tree.extraData(rhs, std.zig.Ast.Node.SubRange);
-            for (t.tree.extraDataSlice(data_index, std.zig.Ast.Node.Index)) |data_node| {
-                try text.print(t.allocator, "{s}{s}", .{ if (first) "" else ", ", (try translate_expr(t, data_node, "")).text });
+            for (call.ast.params) |param| {
+                try text.print(t.allocator, "{s}{s}", .{ if (first) "" else ", ", (try translate_expr(t, param, "")).text });
                 if (first) first = false;
-            }
-            try text.print(t.allocator, ")", .{});
-            return .{ .text = text.items, .ty = ty };
-        },
-        .call_one, .call_one_comma => {
-            const lhs, const rhs = t.tree.nodeData(node).node_and_opt_node;
-            var text: std.ArrayList(u8) = .empty;
-            try text.print(t.allocator, "{s}(", .{(try translate_expr(t, lhs, "")).text});
-            if (rhs.unwrap()) |arg| {
-                try text.print(t.allocator, "{s}", .{(try translate_expr(t, arg, "")).text});
             }
             try text.print(t.allocator, ")", .{});
             return .{ .text = text.items, .ty = ty };
@@ -790,6 +785,7 @@ fn translate_expr(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]con
                 .ty = ty,
             };
         },
+        .builtin_call, .builtin_call_two, .builtin_call_comma, .builtin_call_two_comma => return .{ .text = try translate_builtin_call(t, node, ty), .ty = ty },
         else => return t.fail(node, "unsupported expression: {s}", .{@tagName(t.tree.nodeTag(node))}),
     }
 }
@@ -983,6 +979,9 @@ fn translate_var_decl(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*
     var out = if (out_text != null) out_text.? else t.out;
     const var_decl = t.tree.fullVarDecl(node).?;
     const name = stripAt(t.tree.tokenSlice(var_decl.ast.mut_token + 1));
+    const old_name = t.container_name;
+    t.container_name = name;
+    defer t.container_name = old_name;
     const is_const = t.tree.tokenTag(var_decl.ast.mut_token) == .keyword_const;
     // Todo: a pub fn whose signature uses a private type will reference an undeclared name.
     if (!t.in_class and var_decl.visib_token == null and !t.emit_private) return;
@@ -1095,6 +1094,43 @@ fn translate_fn_decl(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*s
     try translate_block(t, body, null);
     try out.append(t.allocator, '\n');
 }
+fn translate_enum_field(t: *Translator, node: std.zig.Ast.Node.Index, tye: ?[]const u8, out_text: ?*std.ArrayList(u8)) anyerror!void {
+    const ty = if (tye != null) tye.? else "int";
+    var out = if (out_text != null) out_text.? else t.out;
+    const container_field = t.tree.fullContainerField(node).?;
+    const name = stripAt(t.tree.tokenSlice(container_field.ast.main_token));
+    try out.appendNTimes(t.allocator, ' ', t.indent * 4);
+    try out.print(t.allocator, "{s}", .{name});
+    if (container_field.ast.value_expr.unwrap()) |value_node| {
+        const e = try translate_expr(t, value_node, ty);
+        if (t.in_class) try t.field_defaults.append(t.allocator, .{ .name = name, .value = e.text });
+        try out.print(t.allocator, " = {s}", .{e.text});
+    }
+    try out.print(t.allocator, ";\n", .{});
+}
+fn translate_enum(t: *Translator, container_decl: std.zig.Ast.full.ContainerDecl, index: std.zig.Ast.Node.Index, name: []const u8, out_text: ?*std.ArrayList(u8)) anyerror!void {
+    var out = if (out_text != null) out_text.? else t.out;
+    try t.type_forward_decls.print(t.allocator, "enum {s};\n", .{name});
+    try out.print(t.allocator, "enum {s} ", .{name});
+    t.indent += 1;
+    const enum_type = switch (t.tree.nodeTag(index)) {
+        .container_decl_arg, .container_decl_arg_trailing => blk: {
+            const enum_ty = try translate_type(t, t.tree.nodeData(index).node_and_extra.@"0");
+            try out.print(t.allocator, ": {s} ", .{enum_ty});
+            break :blk enum_ty;
+        },
+        else => "int",
+    };
+    try out.print(t.allocator, "{{\n", .{});
+    for (container_decl.ast.members) |member| {
+        switch (t.tree.nodeTag(member)) {
+            .container_field, .container_field_init, .container_field_align => try translate_enum_field(t, member, enum_type, out_text),
+            else => return t.fail(member, "unsupported container member: {s}", .{@tagName(t.tree.nodeTag(member))}),
+        }
+    }
+    t.indent -= 1;
+    try out.print(t.allocator, "}};\n", .{});
+}
 fn translate_container_decl(t: *Translator, node: std.zig.Ast.Node.Index, name: []const u8, out_text: ?*std.ArrayList(u8)) anyerror!void {
     var out = if (out_text != null) out_text.? else t.out;
     var buf: [2]std.zig.Ast.Node.Index = undefined;
@@ -1106,7 +1142,10 @@ fn translate_container_decl(t: *Translator, node: std.zig.Ast.Node.Index, name: 
         try out.print(t.allocator, "struct {s};\n", .{name});
         return;
     }
-    if (kind != .keyword_struct) return t.fail(node, "only struct and opaque implemented so far", .{});
+    if (kind != .keyword_struct) {
+        if (kind == .keyword_enum) return translate_enum(t, container_decl, node, name, out_text);
+        return t.fail(node, "only struct and opaque implemented so far", .{});
+    }
     var has_decls = false;
     for (container_decl.ast.members) |member| switch (t.tree.nodeTag(member)) {
         .container_field, .container_field_init, .container_field_align, .test_decl => {},
@@ -1153,13 +1192,14 @@ fn translate_container_field(t: *Translator, node: std.zig.Ast.Node.Index, out_t
     const name = stripAt(t.tree.tokenSlice(container_field.ast.main_token));
     const ty_node = container_field.ast.type_expr.unwrap() orelse return t.fail(node, "field '{s}' has no type", .{name});
     const ty = try translate_type(t, ty_node);
-    if (container_field.ast.value_expr.unwrap()) |value_node| {
-        if (!t.in_class) return t.fail(node, "default for field '{s}' unsupported in plain structs", .{name});
-        const e = try translate_expr(t, value_node, ty);
-        try t.field_defaults.append(t.allocator, .{ .name = name, .value = e.text });
-    }
     try out.appendNTimes(t.allocator, ' ', t.indent * 4);
-    try out.print(t.allocator, "{s} {s};\n", .{ ty, name });
+    try out.print(t.allocator, "{s} {s}", .{ ty, name });
+    if (container_field.ast.value_expr.unwrap()) |value_node| {
+        const e = try translate_expr(t, value_node, ty);
+        if (t.in_class) try t.field_defaults.append(t.allocator, .{ .name = name, .value = e.text });
+        try out.print(t.allocator, " = {s}", .{e.text});
+    }
+    try out.print(t.allocator, ";\n", .{});
 }
 fn translate_block(t: *Translator, node: std.zig.Ast.Node.Index, text_to: ?*std.ArrayList(u8)) anyerror!void {
     var out = if (text_to != null) text_to.? else t.out;
@@ -1174,7 +1214,6 @@ fn translate_block(t: *Translator, node: std.zig.Ast.Node.Index, text_to: ?*std.
         try out.appendNTimes(t.allocator, ' ', t.indent * 4);
         try translate_stmt(t, statement, text_to);
     }
-    try out.print(t.allocator, "\n", .{});
     try out.appendNTimes(t.allocator, ' ', (t.indent - 1) * 4);
     try out.print(t.allocator, "{s}", .{"}"});
 }
@@ -1442,15 +1481,15 @@ fn translate_if(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.Ar
 }
 fn translate_return(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     var out = if (out_text != null) out_text.? else t.out;
-    try out.print(t.allocator, "return{s}{s};", .{ if (t.tree.nodeData(node).opt_node != .none) " " else "", if (t.tree.nodeData(node).opt_node != .none) (try translate_expr(t, t.tree.nodeData(node).opt_node.unwrap().?, t.current_return_type)).text else "" });
+    try out.print(t.allocator, "return{s}{s};\n", .{ if (t.tree.nodeData(node).opt_node != .none) " " else "", if (t.tree.nodeData(node).opt_node != .none) (try translate_expr(t, t.tree.nodeData(node).opt_node.unwrap().?, t.current_return_type)).text else "" });
 }
 fn translate_break(t: *Translator, _: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     var out = if (out_text != null) out_text.? else t.out;
-    try out.print(t.allocator, "break;", .{});
+    try out.print(t.allocator, "break;\n", .{});
 } // handle break :[place] [value]
 fn translate_continue(t: *Translator, _: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     var out = if (out_text != null) out_text.? else t.out;
-    try out.print(t.allocator, "continue;", .{});
+    try out.print(t.allocator, "continue;\n", .{});
 } // handle continue :[place]
 fn translate_assign_destructure(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     _ = if (out_text != null) out_text.? else t.out;
@@ -1483,14 +1522,16 @@ fn translate_switch_case(t: *Translator, node: std.zig.Ast.Node.Index, out_text:
     @panic("TODO");
 }
 fn translate_defer(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
-    _ = if (out_text != null) out_text.? else t.out;
-    _ = node;
-    @panic("TODO");
+    var out = if (out_text != null) out_text.? else t.out;
+    try out.print(t.allocator, "defer ", .{});
+    try translate_stmt(t, t.tree.nodeData(node).node, out);
+    try out.print(t.allocator, "\n", .{});
 }
 fn translate_errdefer(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
-    _ = if (out_text != null) out_text.? else t.out;
-    _ = node;
-    @panic("TODO");
+    var out = if (out_text != null) out_text.? else t.out;
+    try out.print(t.allocator, "errdefer ", .{});
+    try translate_stmt(t, t.tree.nodeData(node).node, out);
+    try out.print(t.allocator, "\n", .{});
 }
 fn translate_array_init(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     _ = if (out_text != null) out_text.? else t.out;
@@ -1550,12 +1591,368 @@ fn translate_error_value(t: *Translator, node: std.zig.Ast.Node.Index, expected:
     _ = expected;
     @panic("TODO");
 }
-
+fn camelToSnake(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var uppers: usize = 0;
+    for (input) |c| {
+        if (std.ascii.isUpper(c)) uppers += 1;
+    }
+    const result = try allocator.alloc(u8, input.len + uppers);
+    var i: usize = 0;
+    for (input) |c| {
+        if (std.ascii.isUpper(c)) {
+            result[i] = '_';
+            result[i + 1] = c + 32;
+            i += 2;
+        } else {
+            result[i] = c;
+            i += 1;
+        }
+    }
+    return result;
+}
+fn get_builtin_type(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]const u8) anyerror![]const u8 {
+    const builtins = enum {
+        bitCast,
+        intCast,
+        floatCast,
+        ptrCast,
+        truncate,
+        errorCast,
+        constCast,
+        volatileCast,
+        intFromFloat,
+        floatFromInt,
+        intFromEnum,
+        enumFromInt,
+        intFromBool,
+        intFromPtr,
+        ptrFromInt,
+        intFromError,
+        errorFromInt,
+        alignCast,
+        addrSpaceCast,
+        as,
+        sizeOf,
+        bitSizeOf,
+        alignOf,
+        offsetOf,
+        bitOffsetOf,
+        fieldParentPtr,
+        TypeOf,
+        typeInfo,
+        Type,
+        typeName,
+        This,
+        FieldType,
+        hasDecl,
+        hasField,
+        field,
+        tagName,
+        errorName,
+        unionInit,
+        Vector,
+        abs,
+        sqrt,
+        sin,
+        cos,
+        tan,
+        exp,
+        exp2,
+        log,
+        log2,
+        log10,
+        floor,
+        ceil,
+        trunc,
+        round,
+        mulAdd,
+        min,
+        max,
+        mod,
+        rem,
+        divExact,
+        divFloor,
+        divTrunc,
+        clz,
+        ctz,
+        popCount,
+        byteSwap,
+        bitReverse,
+        shlExact,
+        shrExact,
+        addWithOverflow,
+        subWithOverflow,
+        mulWithOverflow,
+        shlWithOverflow,
+        splat,
+        shuffle,
+        select,
+        reduce,
+        memcpy,
+        memset,
+        memmove,
+        atomicLoad,
+        atomicStore,
+        atomicRmw,
+        cmpxchgWeak,
+        cmpxchgStrong,
+        prefetch,
+        compileError,
+        compileLog,
+        inComptime,
+        setEvalBranchQuota,
+        setRuntimeSafety,
+        setFloatMode,
+        branchHint,
+        import,
+        embedFile,
+        panic,
+        trap,
+        breakpoint,
+        src,
+        returnAddress,
+        frameAddress,
+        errorReturnTrace,
+        disableInstrumentation,
+        call,
+        @"extern",
+        @"export",
+        cInclude,
+        cVaStart,
+        cVaArg,
+        cVaCopy,
+        cVaEnd,
+        wasmMemorySize,
+        wasmMemoryGrow,
+        workItemId,
+        workGroupId,
+        workGroupSize,
+    };
+    const full = t.tree.tokenSlice(t.tree.nodeMainToken(node));
+    const name = full[1..];
+    const builtin = std.meta.stringToEnum(builtins, name) orelse return t.fail(node, "unknown builtin @{s}", .{name});
+    var buf: [2]std.zig.Ast.Node.Index = undefined;
+    const args = t.tree.builtinCallParams(&buf, node) orelse return t.fail(node, "failed to evaluate builtin args", .{});
+    try switch (builtin) {
+        .intCast, .floatCast, .ptrCast, .truncate, .errorCast, .constCast, .volatileCast, .intFromFloat, .floatFromInt, .intFromEnum, .enumFromInt, .intFromBool, .intFromPtr, .ptrFromInt, .intFromError, .errorFromInt => {
+            return expected orelse return t.fail(node, "@{s} needs a known result type", .{name});
+        },
+        .alignCast => return try inferExprType(t, args[0], expected) orelse expected orelse "",
+        .as => return translate_type(t, args[0]),
+        .bitCast => return t.fail(node, "@bitCast: not supported yet", .{}),
+        .addrSpaceCast => return t.fail(node, "@addrSpaceCast: unsupported", .{}),
+        .sizeOf => return "addr_t",
+        .bitSizeOf => return "addr_t",
+        .alignOf, .offsetOf, .bitOffsetOf, .fieldParentPtr => return t.fail(node, "alignment and offset intrinsics are unsupported", .{}),
+        .TypeOf => return "char*",
+        .This => return "char*",
+        .hasDecl => return "bool",
+        .hasField => return "bool",
+        .typeName, .FieldType, .tagName, .errorName, .unionInit => return t.fail(node, "unsupported intrinsic `@{s}`", .{name}),
+        .typeInfo, .Type, .Vector, .field => return t.fail(node, "@{s}: unsupported", .{name}),
+        .memcpy, .memset, .memmove => {
+            return "void";
+        },
+        .atomicLoad => return translate_type(t, args[0]),
+        .atomicStore => return "void",
+        .cmpxchgWeak, .cmpxchgStrong => {
+            try t.addInclude("#include <Optional, std/types/optional.hqc>");
+            return std.fmt.allocPrint(t.allocator, "Optional::Option<{s}>", .{try translate_type(t, args[0])});
+        },
+        .atomicRmw => return translate_type(t, args[0]),
+        .prefetch => return "int",
+        .compileError => return "void",
+        .compileLog => return "void",
+        .panic => return "void",
+        .import => return t.fail(node, "@import: unsupported", .{}),
+        .embedFile, .inComptime, .setEvalBranchQuota, .setRuntimeSafety, .setFloatMode, .branchHint, .trap, .breakpoint, .src, .returnAddress, .frameAddress, .errorReturnTrace, .disableInstrumentation => return t.fail(node, "@{s}: unsupported", .{name}),
+        .mulAdd => return try translate_type(t, args[0]),
+        .abs, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil, .trunc, .round, .byteSwap, .bitReverse, .shlExact, .shrExact, .shlWithOverflow => return try inferExprType(t, args[0], expected) orelse expected orelse "",
+        .min, .max, .mod, .rem, .divExact, .divFloor, .divTrunc, .clz, .ctz, .popCount, .addWithOverflow, .subWithOverflow, .mulWithOverflow => return try inferExprType(t, args[0], expected) orelse (if (args.len > 1) try inferExprType(t, args[1], expected) else null) orelse expected orelse "",
+        .splat, .shuffle, .select, .reduce => return t.fail(node, "@{s}: unsupported", .{name}),
+        .cInclude => return "void",
+        .call, .@"extern", .@"export", .cVaStart, .cVaArg, .cVaCopy, .cVaEnd, .wasmMemorySize, .wasmMemoryGrow, .workItemId, .workGroupId, .workGroupSize => return t.fail(node, "@{s}: unsupported", .{name}),
+    };
+    return expected;
+}
 fn translate_builtin_call(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]const u8) anyerror![]const u8 {
-    _ = t;
-    _ = node;
-    _ = expected;
-    @panic("TODO");
+    var out: std.ArrayList(u8) = .empty;
+    const builtins = enum {
+        bitCast,
+        intCast,
+        floatCast,
+        ptrCast,
+        truncate,
+        errorCast,
+        constCast,
+        volatileCast,
+        intFromFloat,
+        floatFromInt,
+        intFromEnum,
+        enumFromInt,
+        intFromBool,
+        intFromPtr,
+        ptrFromInt,
+        intFromError,
+        errorFromInt,
+        alignCast,
+        addrSpaceCast,
+        as,
+        sizeOf,
+        bitSizeOf,
+        alignOf,
+        offsetOf,
+        bitOffsetOf,
+        fieldParentPtr,
+        TypeOf,
+        typeInfo,
+        Type,
+        typeName,
+        This,
+        FieldType,
+        hasDecl,
+        hasField,
+        field,
+        tagName,
+        errorName,
+        unionInit,
+        Vector,
+        abs,
+        sqrt,
+        sin,
+        cos,
+        tan,
+        exp,
+        exp2,
+        log,
+        log2,
+        log10,
+        floor,
+        ceil,
+        trunc,
+        round,
+        mulAdd,
+        min,
+        max,
+        mod,
+        rem,
+        divExact,
+        divFloor,
+        divTrunc,
+        clz,
+        ctz,
+        popCount,
+        byteSwap,
+        bitReverse,
+        shlExact,
+        shrExact,
+        addWithOverflow,
+        subWithOverflow,
+        mulWithOverflow,
+        shlWithOverflow,
+        splat,
+        shuffle,
+        select,
+        reduce,
+        memcpy,
+        memset,
+        memmove,
+        atomicLoad,
+        atomicStore,
+        atomicRmw,
+        cmpxchgWeak,
+        cmpxchgStrong,
+        prefetch,
+        compileError,
+        compileLog,
+        inComptime,
+        setEvalBranchQuota,
+        setRuntimeSafety,
+        setFloatMode,
+        branchHint,
+        import,
+        embedFile,
+        panic,
+        trap,
+        breakpoint,
+        src,
+        returnAddress,
+        frameAddress,
+        errorReturnTrace,
+        disableInstrumentation,
+        call,
+        @"extern",
+        @"export",
+        cInclude,
+        cVaStart,
+        cVaArg,
+        cVaCopy,
+        cVaEnd,
+        wasmMemorySize,
+        wasmMemoryGrow,
+        workItemId,
+        workGroupId,
+        workGroupSize,
+    };
+    const full = t.tree.tokenSlice(t.tree.nodeMainToken(node));
+    const name = full[1..];
+    const builtin = std.meta.stringToEnum(builtins, name) orelse return t.fail(node, "unknown builtin @{s}", .{name});
+    var buf: [2]std.zig.Ast.Node.Index = undefined;
+    const args = t.tree.builtinCallParams(&buf, node) orelse return t.fail(node, "failed to evaluate builtin args", .{});
+    try switch (builtin) {
+        .intCast, .floatCast, .ptrCast, .truncate, .errorCast, .constCast, .volatileCast, .intFromFloat, .floatFromInt, .intFromEnum, .enumFromInt, .intFromBool, .intFromPtr, .ptrFromInt, .intFromError, .errorFromInt => {
+            const to = expected orelse return t.fail(node, "@{s} needs a known result type", .{name});
+            try out.print(t.allocator, "({s} as {s})", .{ (try translate_expr(t, args[0], null)).text, to });
+        },
+        .alignCast => return (try translate_expr(t, args[0], expected)).text,
+        .as => try out.print(t.allocator, "({s} as {s})", .{ (try translate_expr(t, args[1], null)).text, try translate_type(t, args[0]) }),
+        .bitCast => return t.fail(node, "@bitCast: not supported yet", .{}),
+        .addrSpaceCast => return t.fail(node, "@addrSpaceCast: unsupported", .{}),
+        .sizeOf => try out.print(t.allocator, "(sizeof {s})", .{try translate_type(t, args[0])}),
+        .bitSizeOf => try out.print(t.allocator, "(sizeof {s} * 8)", .{try translate_type(t, args[0])}),
+        .alignOf, .offsetOf, .bitOffsetOf, .fieldParentPtr => return t.fail(node, "alignment and offset intrinsics are unsupported", .{}),
+        .TypeOf => try out.print(t.allocator, "(typeof {s})", .{(try translate_expr(t, args[0], null)).text}),
+        .This => try out.print(t.allocator, "{s}", .{t.container_name}),
+        .hasDecl => {
+            try out.print(t.allocator, "`has_method({s}, {s})", .{ try translate_type(t, args[0]), (try translate_expr(t, args[0], null)).text });
+        },
+        .hasField => {
+            try out.print(t.allocator, "`has_field({s}, {s})", .{ try translate_type(t, args[0]), (try translate_expr(t, args[0], null)).text });
+        },
+        .typeName, .FieldType, .tagName, .errorName, .unionInit => return t.fail(node, "unsupported intrinsic `@{s}`", .{name}),
+        .typeInfo, .Type, .Vector, .field => return t.fail(node, "@{s}: unsupported", .{name}),
+        .memcpy, .memset, .memmove => {
+            try out.print(t.allocator, "`{s}({s})", .{ name, (try translate_expr(t, args[0], null)).text });
+        },
+        .atomicLoad => try out.print(t.allocator, "`atomic_load(*({s}))", .{(try translate_expr(t, args[1], null)).text}),
+        .atomicStore => try out.print(t.allocator, "`atomic_store(*({s}), {s})", .{ (try translate_expr(t, args[1], null)).text, (try translate_expr(t, args[2], null)).text }),
+        .cmpxchgWeak, .cmpxchgStrong => try out.print(t.allocator, "`atomic_cmpxchg(*({s}), {s}, {s})", .{ (try translate_expr(t, args[1], null)).text, (try translate_expr(t, args[2], null)).text, (try translate_expr(t, args[3], null)).text }),
+        .atomicRmw => {
+            const op_tok = t.tree.nodeMainToken(args[2]);
+            const op_name = t.tree.tokenSlice(op_tok);
+            const mapped = if (std.mem.eql(u8, op_name, "Xchg")) "`atomic_exchange" else if (std.mem.eql(u8, op_name, "Add")) "`atomic_add" else if (std.mem.eql(u8, op_name, "Sub")) "`atomic_sub" else if (std.mem.eql(u8, op_name, "And")) "`atomic_and" else if (std.mem.eql(u8, op_name, "Or")) "`atomic_or" else if (std.mem.eql(u8, op_name, "Xor")) "`atomic_xor" else if (std.mem.eql(u8, op_name, "Nand")) "`atomic_nand" else if (std.mem.eql(u8, op_name, "Min")) "`atomic_min" else if (std.mem.eql(u8, op_name, "Max")) "`atomic_max" else return t.fail(node, "@atomicRmw(.{s}): unsupported op", .{op_name});
+            try out.print(t.allocator, "{s}(*({s}), {s})", .{ mapped, (try translate_expr(t, args[1], null)).text, (try translate_expr(t, args[3], null)).text });
+        },
+        .prefetch => try out.print(t.allocator, "0", .{}),
+        .compileError => try out.print(t.allocator, "`compiler_error({s})", .{(try translate_expr(t, args[0], null)).text}),
+        .compileLog => try out.print(t.allocator, "`compiler_note({s})", .{(try translate_expr(t, args[0], null)).text}),
+        .panic => try out.print(t.allocator, "panic {s}", .{(try translate_expr(t, args[0], null)).text}),
+        .import => return t.fail(node, "@import: unsupported", .{}),
+        .embedFile, .inComptime, .setEvalBranchQuota, .setRuntimeSafety, .setFloatMode, .branchHint, .trap, .breakpoint, .src, .returnAddress, .frameAddress, .errorReturnTrace, .disableInstrumentation => return t.fail(node, "@{s}: unsupported", .{name}),
+        .abs, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil, .trunc, .round, .mulAdd, .min, .max, .mod, .rem, .divExact, .divFloor, .divTrunc, .clz, .ctz, .popCount, .byteSwap, .bitReverse, .shlExact, .shrExact, .addWithOverflow, .subWithOverflow, .mulWithOverflow, .shlWithOverflow => {
+            try out.print(t.allocator, "`{s}(", .{try camelToSnake(t.allocator, name)});
+            const start_idx: usize = if (builtin == .mulAdd) 1 else 0;
+            for (args[start_idx..], 0..) |arg, idx| {
+                if (idx > 0) try out.appendSlice(t.allocator, ", ");
+                try out.appendSlice(t.allocator, (try translate_expr(t, arg, null)).text);
+            }
+            try out.append(t.allocator, ')');
+        },
+        .splat, .shuffle, .select, .reduce => return t.fail(node, "@{s}: unsupported", .{name}),
+        .cInclude => t.addInclude(try std.fmt.allocPrint(t.allocator, "#include <{s}>", .{(try translate_expr(t, args[0], null)).text})),
+        .call, .@"extern", .@"export", .cVaStart, .cVaArg, .cVaCopy, .cVaEnd, .wasmMemorySize, .wasmMemoryGrow, .workItemId, .workGroupId, .workGroupSize => return t.fail(node, "@{s}: unsupported", .{name}),
+    };
+    return out.items;
 }
 fn translate_slice(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]const u8) anyerror![]const u8 {
     _ = t;

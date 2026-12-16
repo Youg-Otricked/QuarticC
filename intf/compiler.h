@@ -1102,6 +1102,133 @@ class LLVMCompiler {
         if (src->isFloatingPointTy() && dst->isIntegerTy()) return builder->CreateFPToSI(v, dst);
         return v;
     }
+    enum class BuiltinOp {
+        Abs,
+        Sqrt,
+        Sin,
+        Cos,
+        Tan,
+        Exp,
+        Exp2,
+        Log,
+        Log2,
+        Log10,
+        Floor,
+        Ceil,
+        Trunc,
+        Round,
+        MulAdd,
+        Min,
+        Max,
+        Mod,
+        Rem,
+        DivExact,
+        DivFloor,
+        DivTrunc,
+        Clz,
+        Ctz,
+        PopCount,
+        ByteSwap,
+        BitReverse,
+        ShlExact,
+        ShrExact,
+        AddWithOverflow,
+        SubWithOverflow,
+        MulWithOverflow,
+        ShlWithOverflow
+    };
+    llvm::Value* emitMathBuiltin(BuiltinOp op, std::list<AnyNode> arg_nodes) {
+        bool isSigned = is_unsigned_type(getExpressionType(arg_nodes.back(), false));
+        std::vector<llvm::Value*> args;
+        for (AnyNode node : arg_nodes) {
+            args.push_back(emitExpr(node));
+            if (!args.back()) return nullptr;
+        }
+        llvm::Type* ty = args[0]->getType();
+        bool isFloat = ty->isFloatingPointTy();
+        switch (op) {
+        case BuiltinOp::Abs:
+            if (isFloat) return builder->CreateIntrinsic(llvm::Intrinsic::fabs, {ty}, {args[0]});
+            return builder->CreateIntrinsic(llvm::Intrinsic::abs, {ty}, {args[0], builder->getFalse()});
+        case BuiltinOp::Sqrt: return builder->CreateIntrinsic(llvm::Intrinsic::sqrt, {ty}, {args[0]});
+        case BuiltinOp::Sin: return builder->CreateIntrinsic(llvm::Intrinsic::sin, {ty}, {args[0]});
+        case BuiltinOp::Cos: return builder->CreateIntrinsic(llvm::Intrinsic::cos, {ty}, {args[0]});
+        case BuiltinOp::Tan: return builder->CreateIntrinsic(llvm::Intrinsic::tan, {ty}, {args[0]});
+        case BuiltinOp::Exp: return builder->CreateIntrinsic(llvm::Intrinsic::exp, {ty}, {args[0]});
+        case BuiltinOp::Exp2: return builder->CreateIntrinsic(llvm::Intrinsic::exp2, {ty}, {args[0]});
+        case BuiltinOp::Log: return builder->CreateIntrinsic(llvm::Intrinsic::log, {ty}, {args[0]});
+        case BuiltinOp::Log2: return builder->CreateIntrinsic(llvm::Intrinsic::log2, {ty}, {args[0]});
+        case BuiltinOp::Log10: return builder->CreateIntrinsic(llvm::Intrinsic::log10, {ty}, {args[0]});
+        case BuiltinOp::Floor: return builder->CreateIntrinsic(llvm::Intrinsic::floor, {ty}, {args[0]});
+        case BuiltinOp::Ceil: return builder->CreateIntrinsic(llvm::Intrinsic::ceil, {ty}, {args[0]});
+        case BuiltinOp::Trunc: return builder->CreateIntrinsic(llvm::Intrinsic::trunc, {ty}, {args[0]});
+        case BuiltinOp::Round: return builder->CreateIntrinsic(llvm::Intrinsic::round, {ty}, {args[0]});
+        case BuiltinOp::MulAdd: return builder->CreateIntrinsic(llvm::Intrinsic::fma, {ty}, {args[0], args[1], args[2]});
+        case BuiltinOp::Min:
+            if (isFloat) return builder->CreateIntrinsic(llvm::Intrinsic::minnum, {ty}, {args[0], args[1]});
+            return builder->CreateIntrinsic(isSigned ? llvm::Intrinsic::smin : llvm::Intrinsic::umin, {ty}, {args[0], args[1]});
+        case BuiltinOp::Max:
+            if (isFloat) return builder->CreateIntrinsic(llvm::Intrinsic::maxnum, {ty}, {args[0], args[1]});
+            return builder->CreateIntrinsic(isSigned ? llvm::Intrinsic::smax : llvm::Intrinsic::umax, {ty}, {args[0], args[1]});
+        case BuiltinOp::Rem:
+            if (isFloat) return builder->CreateFRem(args[0], args[1]);
+            return isSigned ? builder->CreateSRem(args[0], args[1]) : builder->CreateURem(args[0], args[1]);
+        case BuiltinOp::Mod: {
+            if (!isFloat && !isSigned) return builder->CreateURem(args[0], args[1]);
+            llvm::Value* rem = isFloat ? builder->CreateFRem(args[0], args[1]) : builder->CreateSRem(args[0], args[1]);
+            llvm::Value* zero = llvm::Constant::getNullValue(ty);
+            llvm::Value* remNotZero = isFloat ? builder->CreateFCmpONE(rem, zero) : builder->CreateICmpNE(rem, zero);
+            llvm::Value* diffSign = isFloat ? builder->CreateXor(builder->CreateFCmpOLT(rem, zero), builder->CreateFCmpOLT(args[1], zero))
+                                            : builder->CreateICmpSLT(builder->CreateXor(rem, args[1]), zero);
+            llvm::Value* needAdjust = builder->CreateAnd(remNotZero, diffSign);
+            llvm::Value* adjusted = isFloat ? builder->CreateFAdd(rem, args[1]) : builder->CreateAdd(rem, args[1]);
+            return builder->CreateSelect(needAdjust, adjusted, rem);
+        }
+        case BuiltinOp::DivExact: return isSigned ? builder->CreateExactSDiv(args[0], args[1]) : builder->CreateExactUDiv(args[0], args[1]);
+        case BuiltinOp::DivTrunc:
+            if (isFloat) return builder->CreateFDiv(args[0], args[1]);
+            return isSigned ? builder->CreateSDiv(args[0], args[1]) : builder->CreateUDiv(args[0], args[1]);
+        case BuiltinOp::DivFloor: {
+            if (!isSigned) return builder->CreateUDiv(args[0], args[1]);
+            llvm::Value* quot = builder->CreateSDiv(args[0], args[1]);
+            llvm::Value* rem = builder->CreateSRem(args[0], args[1]);
+            llvm::Value* zero = llvm::Constant::getNullValue(ty);
+            llvm::Value* remNotZero = builder->CreateICmpNE(rem, zero);
+            llvm::Value* diffSign = builder->CreateICmpSLT(builder->CreateXor(rem, args[1]), zero);
+            llvm::Value* needAdjust = builder->CreateAnd(remNotZero, diffSign);
+            llvm::Value* one = llvm::ConstantInt::get(ty, 1);
+            return builder->CreateSelect(needAdjust, builder->CreateSub(quot, one), quot);
+        }
+        case BuiltinOp::Clz: return builder->CreateIntrinsic(llvm::Intrinsic::ctlz, {ty}, {args[0], builder->getFalse()});
+        case BuiltinOp::Ctz: return builder->CreateIntrinsic(llvm::Intrinsic::cttz, {ty}, {args[0], builder->getFalse()});
+        case BuiltinOp::PopCount: return builder->CreateIntrinsic(llvm::Intrinsic::ctpop, {ty}, {args[0]});
+        case BuiltinOp::ByteSwap: return builder->CreateIntrinsic(llvm::Intrinsic::bswap, {ty}, {args[0]});
+        case BuiltinOp::BitReverse: return builder->CreateIntrinsic(llvm::Intrinsic::bitreverse, {ty}, {args[0]});
+        case BuiltinOp::ShlExact: return builder->CreateShl(args[0], args[1], "", !isSigned, isSigned);
+        case BuiltinOp::ShrExact: return isSigned ? builder->CreateAShr(args[0], args[1], "", true) : builder->CreateLShr(args[0], args[1], "", true);
+        case BuiltinOp::AddWithOverflow:
+            return builder->CreateIntrinsic(isSigned ? llvm::Intrinsic::sadd_with_overflow : llvm::Intrinsic::uadd_with_overflow, {ty},
+                                            {args[0], args[1]});
+        case BuiltinOp::SubWithOverflow:
+            return builder->CreateIntrinsic(isSigned ? llvm::Intrinsic::ssub_with_overflow : llvm::Intrinsic::usub_with_overflow, {ty},
+                                            {args[0], args[1]});
+        case BuiltinOp::MulWithOverflow:
+            return builder->CreateIntrinsic(isSigned ? llvm::Intrinsic::smul_with_overflow : llvm::Intrinsic::umul_with_overflow, {ty},
+                                            {args[0], args[1]});
+        case BuiltinOp::ShlWithOverflow: {
+            llvm::Value* shifted = builder->CreateShl(args[0], args[1]);
+            llvm::Value* unshifted = isSigned ? builder->CreateAShr(shifted, args[1]) : builder->CreateLShr(shifted, args[1]);
+            llvm::Value* overflow = builder->CreateICmpNE(unshifted, args[0]);
+            llvm::StructType* resTy = llvm::StructType::get(builder->getContext(), {ty, builder->getInt1Ty()});
+            llvm::Value* res = llvm::UndefValue::get(resTy);
+            res = builder->CreateInsertValue(res, shifted, 0);
+            res = builder->CreateInsertValue(res, overflow, 1);
+            return res;
+        }
+        }
+        cg_error(Position(), "invalid math intrinsic", "QC-MTHI");
+        return nullptr;
+    }
     std::string getExpressionType(const AnyNode& node, bool strip = true) {
         if (auto mapLit = std::get_if<MapLiteralNode*>(&node)) {
             if (!(*mapLit)->struct_type.empty()) { return (*mapLit)->struct_type; }

@@ -9,7 +9,7 @@ const Mixed = extern struct {
 };
 const Plain = struct { x: i32, y: i32 };
 const Packed = packed struct { a: u4, b: u4 };
-//const Defaults = struct { x: i32 = 0, y: i32 = 5 };
+const Defaults = struct { x: i32 = 0, y: i32 = 5 };
 const Handle = opaque {};
 const Empty = struct {};
 //const Anon = struct { inner: struct { a: i32 } };

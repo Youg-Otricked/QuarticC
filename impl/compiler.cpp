@@ -5235,8 +5235,9 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 llvm::Value* addr = emitLValue(*it++);
                 llvm::Value* value = emitExpr(*it);
                 if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Min, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
+                return builder->CreateAtomicRMW(is_unsigned_type(getExpressionType(*it, false)) ? llvm::AtomicRMWInst::UMin
+                                                                                                : llvm::AtomicRMWInst::Min,
+                                                addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
             } else if (funcName == "`atomic_max") {
                 if (call.arg_nodes.size() != 2) {
                     cg_error(get_pos(*callPtr), "`atomic_max expects (atomic_variable, value)", "QC-S182");
@@ -5246,8 +5247,9 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 llvm::Value* addr = emitLValue(*it++);
                 llvm::Value* value = emitExpr(*it);
                 if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Max, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
+                return builder->CreateAtomicRMW(is_unsigned_type(getExpressionType(*it, false)) ? llvm::AtomicRMWInst::UMax
+                                                                                                : llvm::AtomicRMWInst::Max,
+                                                addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
             } else if (funcName == "`atomic_umin") {
                 if (call.arg_nodes.size() != 2) {
                     cg_error(get_pos(*callPtr), "`atomic_umin expects (atomic_variable, value)", "QC-S183");
@@ -5947,6 +5949,205 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                             std::ranges::any_of(it->second.classFields,
                                                 [&fieldName](const ClassField& field) -> bool { return fieldName == field.name; }));
                 return builder->getInt1(has);
+            }
+            if (funcName == "`abs") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "abs takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Abs, call.arg_nodes);
+            } else if (funcName == "`sqrt") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "sqrt takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Sqrt, call.arg_nodes);
+            } else if (funcName == "`sin") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "sin takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Sin, call.arg_nodes);
+            } else if (funcName == "`cos") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "cos takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Cos, call.arg_nodes);
+            } else if (funcName == "`tan") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "tan takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Tan, call.arg_nodes);
+            } else if (funcName == "`exp") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "exp takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Exp, call.arg_nodes);
+            } else if (funcName == "`exp2") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "exp2 takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Exp2, call.arg_nodes);
+            } else if (funcName == "`log") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "log takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Log, call.arg_nodes);
+            } else if (funcName == "`log2") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "log2 takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Log2, call.arg_nodes);
+            } else if (funcName == "`log10") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "log10 takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Log10, call.arg_nodes);
+            } else if (funcName == "`floor") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "floor takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Floor, call.arg_nodes);
+            } else if (funcName == "`ceil") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "ceil takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Ceil, call.arg_nodes);
+            } else if (funcName == "`trunc") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "trunc takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Trunc, call.arg_nodes);
+            } else if (funcName == "`round") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "round takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Round, call.arg_nodes);
+            } else if (funcName == "`mul_add" != 3) {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "mul_add takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::MulAdd, call.arg_nodes);
+            } else if (funcName == "`min") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "min takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Min, call.arg_nodes);
+            } else if (funcName == "`max") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "max takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Max, call.arg_nodes);
+            } else if (funcName == "`mod") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "mod takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Mod, call.arg_nodes);
+            } else if (funcName == "`rem") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "rem takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Rem, call.arg_nodes);
+            } else if (funcName == "`div_exact") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "div_exact takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::DivExact, call.arg_nodes);
+            } else if (funcName == "`div_floor") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "div_floor takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::DivFloor, call.arg_nodes);
+            } else if (funcName == "`div_trunc") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "div_trunc takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::DivTrunc, call.arg_nodes);
+            } else if (funcName == "`clz") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "clz takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Clz, call.arg_nodes);
+            } else if (funcName == "`ctz") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "ctz takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::Ctz, call.arg_nodes);
+            } else if (funcName == "`pop_count") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "pop_count takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::PopCount, call.arg_nodes);
+            } else if (funcName == "`byte_swap") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "byte_swap takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::ByteSwap, call.arg_nodes);
+            } else if (funcName == "`bit_reverse") {
+                if (call.arg_nodes.empty()) {
+                    cg_error(get_pos(&call), "bit_reverse takes one argument.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::BitReverse, call.arg_nodes);
+            } else if (funcName == "`shl_exact") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "shl_exact takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::ShlExact, call.arg_nodes);
+            } else if (funcName == "`shr_exact") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "shr_exact takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::ShrExact, call.arg_nodes);
+            } else if (funcName == "`add_with_overflow") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "add_with_overflow takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::AddWithOverflow, call.arg_nodes);
+            } else if (funcName == "`sub_with_overflow") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "sub_with_overflow takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::SubWithOverflow, call.arg_nodes);
+            } else if (funcName == "`mul_with_overflow") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "mul_with_overflow takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::MulWithOverflow, call.arg_nodes);
+            } else if (funcName == "`shl_with_overflow") {
+                if (call.arg_nodes.size() != 2) {
+                    cg_error(get_pos(&call), "shl_with_overflow takes two arguments.", "QC-ITSC");
+                    return nullptr;
+                }
+                return emitMathBuiltin(BuiltinOp::ShlWithOverflow, call.arg_nodes);
             }
             llvm::Function* fn = module->getFunction(runtimeName);
             if (!fn) {
