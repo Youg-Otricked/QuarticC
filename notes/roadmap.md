@@ -1,5 +1,7 @@
+- comptime 
 - Label type? Goto at runtime (indirectbr)
 - _isErr custom unwrap
+- Compile-time assertions (assert, static_assert)
 - bitfields
 - fixed point
 - imaginary numbers
@@ -9,7 +11,6 @@
 - static & inline functions
 - Upgrade Include System
 - Variadic Generics (`class VaradicTypes<...Tys> { Tys elems; ...`) (not decided on syntax) 
-- Operator.
 - Private/Protected inheritance
 - Constexpr
 - qcheck (QC Lint(qc linter. duh)
@@ -20,27 +21,20 @@
 - more error stuff if i feel like it
 - user defined macro functions
 - user defined metadata tags
-- Compile-time assertions (assert, static_assert)
-- Decltype (get type of expr)
-- basically eextesion to make C^4 verilog output
-- noexcept (funciton modifier) (same update as const on functions and stuff)
-- change parent constructor and delegeating constructors
+- delegeating constructors
 - dynamic field access
 - has field, has method
 - _generic- manal overloading
 - cpp contracts
-- has_method, has_field, at
+- at for dynamic field getting like zig.
 - rule usertypes so userdefined const equiveleants and stuff
 - conversion operators (operator int, .... I already have _eval (to bool) and _repr (to string))
 - operator co_await once i add co_await
 - operator cast<T>
     `cast primitive operator overload
-- operator imp_cast<T>
-    implicit cast operator overload
 - alloca builtin
 - panic, assume
 - reflection, ^^ changes purposes
-- _ unsued variable
 TOP PRIORITY:
 1. Formatter
 1. Other stuff (private/protected inheritance) + Variadic Generics, EVEN FANCIER OPERATOR OVERLOADS
@@ -66,12 +60,10 @@ TOP PRIORITY:
 ?experimental? - states that this tool is janky, subject to change, or flaky/expremintal
 ?unstable? - states this tool is janky, flaky, or unstable, but api won't change
 ?sentinel(value, msg, value, msg....)? - states this tool returns sentinel values with special meaning
-3. Preproccessers
-#line - somthing idk
-4. User-Defined metadata
-5. User-Defined macro _functions_ (the only good thing in rust)
-6. User defined literals
-7. co_await
-8. rest of featuers im forgetting
-9. self host
-10. Direct _C++_ header includes (and thus, the rest of const stuff), but not all features (obviously, i don't hate myself).
+3. User-Defined metadata
+4. User-Defined macro _functions_ (the only good thing in rust)
+5. User defined literals
+6. co_await
+7. rest of featuers im forgetting
+8. self host
+9. Direct _C++_ header includes (and thus, the rest of const stuff), but not all features (obviously, i don't hate myself).

@@ -1219,7 +1219,7 @@ class LLVMCompiler {
                 currentGenericTypeStrings = std::move(nextGenericMap);
             }
             return "unknown";
-        } else if (auto nullp = std::get_if<NullptrNode>(&node)) {
+        } else if (std::holds_alternative<NullptrNode>(node)) {
             return "@nullptr";
         } else if (auto propAcc = std::get_if<PropertyAccessNode*>(&node)) {
             if (auto varAccess = std::get_if<VarAccessNode*>(&*(*propAcc)->base)) {
@@ -1308,6 +1308,7 @@ class LLVMCompiler {
                 if (funcName == "`to_byte") return "byte";
                 if (funcName == "`to_nibble") return "nibble";
                 if (funcName == "`open") return "int";
+                if (funcName == "`is_unsigned") return "bool";
                 if (funcName == "`close" || funcName == "`write" || funcName == "`free" || funcName == "`flush") return "void";
                 if (funcName == "`malloc" || funcName == "`calloc" || funcName == "`realloc" || funcName == "`mapped_ptr") return "void*";
                 if (funcName == "`typeof") { return "char*"; }
@@ -2816,14 +2817,66 @@ class LLVMCompiler {
         return builder->CreateCall(fn, {arg}, "to_" + target);
     }
     std::string getFieldType(const std::string& className, const std::string& fieldName) {
-        auto it = userTypes.find(className);
-        if (it == userTypes.end()) return "";
-        auto& info = it->second;
-        for (auto& f : info.classFields) {
-            if (f.name == fieldName) return f.type;
+        std::string currentType = className;
+        if (currentType.ends_with("*") || currentType.ends_with("&")) { currentType.pop_back(); }
+        if (std::all_of(fieldName.begin(), fieldName.end(), [](unsigned char c) -> bool { return std::isdigit(c); })) {
+            size_t fieldIdx = std::stoull(fieldName);
+            return getTupleFieldType(currentType, fieldIdx);
         }
-        if (!info.baseClassName.empty()) { return getFieldType(info.baseClassName, fieldName); }
+        if (rawUnionTypes.count(currentType) || genericRawUnions.count(baseTypeName(currentType))) {
+            return getUnionFieldType(baseTypeName(currentType), fieldName);
+        }
+        std::vector<std::string> savedNamespaceStack = namespaceStack;
+        while (!currentType.empty() && userTypes.contains(baseTypeName(currentType))) {
+            namespaceStack.clear();
+            size_t pos = 0;
+            size_t last_pos = 0;
+            while ((pos = currentType.find("::", last_pos)) != std::string::npos) {
+                namespaceStack.push_back(currentType.substr(last_pos, pos - last_pos));
+                last_pos = pos + 2;
+            }
+            auto& info = userTypes[baseTypeName(currentType)];
+            auto savedGenericTypeStrings = currentGenericTypeStrings;
+            auto savedNonTypeGenerics = currentNonTypeGenericValues;
+            currentGenericTypeStrings.clear();
+            currentNonTypeGenericValues.clear();
+            std::vector<std::string> concreteArgs = genericParamsFromName(currentType);
+            for (size_t idx = 0; idx < info.generics.size(); ++idx) {
+                GenericType gen = info.generics[idx];
+                std::string val = (idx < concreteArgs.size()) ? concreteArgs[idx] : gen.defaultValue;
+                if (val.empty()) continue;
+                if (gen.isNonType) {
+                    std::string gname = gen.name;
+                    gen.name = val;
+                    currentNonTypeGenericValues[gname] = gen;
+                } else {
+                    currentGenericTypeStrings[gen.name] = resolveTypeName(val, false);
+                }
+            }
+            for (const auto& f : info.fields) {
+                if (f.name == fieldName) {
+                    std::string res = resolveTypeName(substituteGenerics(f.type), false);
+                    namespaceStack = savedNamespaceStack;
+                    currentGenericTypeStrings = savedGenericTypeStrings;
+                    currentNonTypeGenericValues = savedNonTypeGenerics;
+                    return res;
+                }
+            }
+            for (const auto& f : info.classFields) {
+                if (f.name == fieldName) {
+                    std::string res = resolveTypeName(substituteGenerics(f.type), false);
+                    namespaceStack = savedNamespaceStack;
 
+                    currentGenericTypeStrings = savedGenericTypeStrings;
+                    currentNonTypeGenericValues = savedNonTypeGenerics;
+                    return res;
+                }
+            }
+            namespaceStack = savedNamespaceStack;
+            currentGenericTypeStrings = savedGenericTypeStrings;
+            currentNonTypeGenericValues = savedNonTypeGenerics;
+            currentType = info.baseClassName;
+        }
         return "";
     }
     llvm::Value* emitBuiltinConversion(llvm::Value* rawArg, const std::string& target, Position pos = Position()) {
@@ -3063,6 +3116,10 @@ class LLVMCompiler {
                     if (seenVptr) continue;
                     seenVptr = true;
                 }
+                if (field.name == fieldName) return true;
+                index++;
+            }
+            for (auto& field : classInfo.fields) {
                 if (field.name == fieldName) return true;
                 index++;
             }

@@ -1,4 +1,3 @@
-#define QC_EXCEPTION_CLASS 0x5143455843455054ULL
 #include "compiler.h"
 #include "parser.h"
 #include "shared_globals.h"
@@ -1340,9 +1339,6 @@ void LLVMCompiler::generateClass(const std::string& mapKey, UserTypeInfo& info) 
                         volatileVars[mangledName] = false;
                     }
                 } else {
-                    if (!std::holds_alternative<std::monostate>(field.defaultValue)) {
-                        warn("default-member", get_pos(field.defaultValue), "default values do not exist on non-static members", "W003");
-                    }
                     fieldTypes.push_back(llvmTypeFor(resolvedType));
                 }
             }
@@ -2112,6 +2108,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
             return nullptr;
         }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
+            return nullptr;
+        }
         return isFloatTy         ? builder->CreateFAdd(L, R, "fadd")
                : isCharOperation ? builder->CreateTrunc(builder->CreateAdd(L, R, "add"), builder->getInt8Ty(), "trunc_char")
                                  : builder->CreateAdd(L, R, "add");
@@ -2173,6 +2173,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
             return nullptr;
         }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
+            return nullptr;
+        }
         return isFloatTy         ? builder->CreateFSub(L, R, "fsub")
                : isCharOperation ? builder->CreateTrunc(builder->CreateSub(L, R, "sub"), builder->getInt8Ty(), "trunc_char")
                                  : builder->CreateSub(L, R, "sub");
@@ -2194,6 +2198,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
             return nullptr;
         }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
+            return nullptr;
+        }
         return isFloatTy ? builder->CreateFMul(L, R, "fmul") : builder->CreateMul(L, R, "mul");
     case TokenType::WRAP_PLUS:
     case TokenType::WRAP_MINUS:
@@ -2212,6 +2220,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         }
         if (op == TokenType::WRAP_MUL && (lTyStr == "char" || rTyStr == "char")) {
             cg_error((*bin)->op_tok.pos, "cannot perform this operation on char types", "QC-T018");
+            return nullptr;
+        }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
             return nullptr;
         }
         llvm::Value* res = nullptr;
@@ -2241,6 +2253,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         }
         if (op == TokenType::SAT_MUL && (lTyStr == "char" || rTyStr == "char")) {
             cg_error((*bin)->op_tok.pos, "cannot perform this operation on char types", "QC-T018");
+            return nullptr;
+        }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
             return nullptr;
         }
         llvm::Type* opTy = isCharOperation ? builder->getInt8Ty() : lty;
@@ -2290,6 +2306,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
             return nullptr;
         }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
+            return nullptr;
+        }
         return isFloatTy ? builder->CreateFDiv(L, R, "fdiv") : isUnsigned ? builder->CreateUDiv(L, R, "udiv") : builder->CreateSDiv(L, R, "sdiv");
     case TokenType::MOD:
         if (lTyStr == "char" || rTyStr == "char") {
@@ -2307,6 +2327,10 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
 
         if (lty == builder->getIntNTy(2) || rty == builder->getIntNTy(2)) {
             cg_error((*bin)->op_tok.pos, "cannot perform arithmetic on qbool types", "QC-T016");
+            return nullptr;
+        }
+        if (lty != rty) {
+            cg_error((*bin)->op_tok.pos, "cannot perform operations on mismatching types", "QC-T017");
             return nullptr;
         }
         return isFloatTy ? builder->CreateFRem(L, R, "frem") : builder->CreateSRem(L, R, "srem");
@@ -2767,7 +2791,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     builder->CreateStore(vtableIt->second, vptrField);
                 }
                 for (auto& method : userTypeIt->second.classMethods) {
-                    if (method.is_constructor && method.params.empty()) {
+                    if (!method.is_explicit && method.is_constructor && method.params.empty()) {
                         llvm::Function* ctor = findMethodOverload(buildMangledName(qcType, genericParams), method.name_tok.value, {});
                         if (ctor) {
                             std::vector<llvm::Value*> args = {instance};
@@ -3070,7 +3094,7 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                     builder->CreateStore(vtableIt->second, vptrField);
                 }
                 for (auto& method : userTypeIt->second.classMethods) {
-                    if (method.is_constructor && method.params.empty()) {
+                    if (!method.is_explicit && method.is_constructor && method.params.empty()) {
                         llvm::Function* ctor = findMethodOverload(qcType, method.name_tok.value, {});
                         if (ctor) {
                             std::vector<llvm::Value*> args = {instance};
@@ -4503,7 +4527,8 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
         return nullptr;
     }
     llvm::StructType* structTy = genericiseOrFindStruct(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false));
-    if (!structTy) {
+    llvm::StructType* classTy = genericiseOrFindClass(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false));
+    if (!structTy && !classTy) {
         cg_error(get_pos(*mapLit), "unknown struct type '" + (type_override.empty() ? (*mapLit)->struct_type : type_override) + "'", "QC-T043");
         std::vector<std::pair<int, std::string>> matches;
         if ((*mapLit)->struct_type.size() >= 3) {
@@ -4529,8 +4554,16 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
         }
         return nullptr;
     }
+    if (classTy) structTy = classTy;
+    std::string resolved = resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false);
     llvm::Value* structVal = llvm::ConstantAggregateZero::get(structTy);
-    auto structInfo = userTypes.find(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override))->second;
+    const UserTypeInfo& structInfo = userTypes.find(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override))->second;
+    if (classTy) {
+        if (auto vtableIt = vtables.find(resolved); vtableIt != vtables.end()) {
+            structVal = builder->CreateInsertValue(structVal, vtableIt->second, 0, "vptr_field");
+        }
+    } else {
+    }
     for (auto& [keyNode, valueNode] : (*mapLit)->pairs) {
         std::string fieldName;
         if (auto key = std::get_if<VarAccessNode*>(&keyNode)) {
@@ -4541,29 +4574,10 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
             cg_error((*mapLit)->pos, "struct field name must be an identifier", "QC-S141");
             return nullptr;
         }
-        int fieldIndex = -1;
-        std::string fieldType = "";
-        std::vector<std::string> newNsPath;
-        if (!structInfo.namespace_path.empty()) {
-            size_t start = 0;
-            size_t pos;
-            while ((pos = structInfo.namespace_path.find("::", start)) != std::string::npos) {
-                newNsPath.push_back(structInfo.namespace_path.substr(start, pos - start));
-                start = pos + 2;
-            }
-            newNsPath.push_back(structInfo.namespace_path.substr(start));
-        }
+        int fieldIndex = getFlattenedFieldIndex(resolved, fieldName);
+        std::string fieldType = getFieldType(resolved, fieldName);
         std::vector<std::string> oldNamespacePath = namespaceStack;
-        namespaceStack = newNsPath;
-        for (size_t i = 0; i < structInfo.fields.size(); i++) {
-            if (structInfo.fields[i].name == fieldName) {
-                fieldIndex = i;
-                fieldType = resolveTypeName(structInfo.fields[i].type, false);
-                break;
-            }
-        }
-        namespaceStack = oldNamespacePath;
-        if (fieldIndex == -1) {
+        if (fieldIndex == -1 || fieldType.empty()) {
             cg_error((*mapLit)->pos, "unknown field '" + fieldName + "' in struct " + (*mapLit)->struct_type, "QC-S142");
             return nullptr;
         }
@@ -4573,6 +4587,40 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
                                resolveTypeName(getExpressionType(valueNode, false), false), (*mapLit)->pos);
         structVal = builder->CreateInsertValue(structVal, fieldValue, fieldIndex);
     }
+    auto applyDefault = [&]<typename T>(const std::vector<T>& fields) -> bool {
+        for (const auto& field : fields) {
+            int idx = getFlattenedFieldIndex(resolved, field.name);
+            if (idx == -1) continue;
+            bool initialized = std::ranges::any_of((*mapLit)->pairs, [&](const auto& pair) {
+                std::string name;
+                if (auto key = std::get_if<VarAccessNode*>(&pair.first)) {
+                    name = (*key)->var_name_tok.value;
+                } else if (auto key = std::get_if<StringNode>(&pair.first)) {
+                    name = key->tok.value;
+                }
+                return name == field.name;
+            });
+            if (initialized || field.defaultValue.index() == 0) continue;
+            llvm::Value* val = emitExpr(field.defaultValue);
+            if (!val) return false;
+            std::string fieldType = getFieldType(resolved, field.name);
+            val = castValue(val, structTy->getElementType(idx), fieldType, resolveTypeName(getExpressionType(field.defaultValue, false), false),
+                            (*mapLit)->pos);
+            structVal = builder->CreateInsertValue(structVal, val, idx);
+        }
+        return true;
+    };
+    if (classTy) {
+        if (!applyDefault(structInfo.classFields)) {
+            cg_error(get_pos(*mapLit), "failed to apply defaults", "QC-STDF");
+            return nullptr;
+        }
+    } else {
+        if (!applyDefault(structInfo.fields)) {
+            cg_error(get_pos(*mapLit), "failed to apply defaults", "QC-STDF");
+            return nullptr;
+        }
+    }
     return structVal;
 }
 llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::string type_override) {
@@ -4580,7 +4628,8 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
     if ((!(*arrLit)->type.empty() && std::holds_alternative<std::monostate>((*arrLit)->length)) || !type_override.empty()) {
         if (!(*arrLit)->type.empty()) type_override = (*arrLit)->type;
         llvm::StructType* structTy = genericiseOrFindStruct(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false));
-        if (!structTy) {
+        llvm::StructType* classTy = genericiseOrFindClass(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false));
+        if (!classTy && !structTy) {
             cg_error(get_pos(*arrLit), "unknown struct type '" + (type_override.empty() ? (*arrLit)->type : type_override) + "'", "QC-T043");
             std::vector<std::pair<int, std::string>> matches;
             if ((*arrLit)->type.size() >= 3) {
@@ -4606,23 +4655,25 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
             }
             return nullptr;
         }
+        if (classTy) structTy = classTy;
         llvm::Value* structVal = llvm::ConstantAggregateZero::get(structTy);
-        auto structInfo = userTypes.find(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override))->second;
-        std::vector<std::string> newNsPath;
-        if (!structInfo.namespace_path.empty()) {
-            size_t start = 0;
-            size_t pos;
-            while ((pos = structInfo.namespace_path.find("::", start)) != std::string::npos) {
-                newNsPath.push_back(structInfo.namespace_path.substr(start, pos - start));
-                start = pos + 2;
-            }
-            newNsPath.push_back(structInfo.namespace_path.substr(start));
+        const UserTypeInfo& structInfo = userTypes.find(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override))->second;
+        std::string resolved = resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false);
+        if (classTy) {
+            auto vtableIt = vtables.find(resolved);
+            if (vtableIt != vtables.end()) { structVal = builder->CreateInsertValue(structVal, vtableIt->second, 0, "vptr_field"); }
         }
-        std::vector<std::string> oldNamespacePath = namespaceStack;
+        std::vector<std::string> names = classTy ? structInfo.classFields | std::views::transform(&ClassField::name) |
+                                                       std::ranges::to<std::vector<std::string>>()
+                                                 : structInfo.fields | std::views::transform(&StructField::name) |
+                                                       std::ranges::to<std::vector<std::string>>();
         for (size_t i = 0; i < (*arrLit)->elements.size(); i++) {
-            namespaceStack = newNsPath;
-            std::string fieldType = resolveTypeName(structInfo.fields[i].type, false);
-            namespaceStack = oldNamespacePath;
+            if (names.size() <= i) {
+                cg_error(get_pos(*arrLit), "too many fields in ordered initializer", "QC-STIT");
+                return nullptr;
+            }
+            std::string fieldType = getFieldType(resolved, names[i]);
+            int idx = getFlattenedFieldIndex(resolved, names[i]);
             auto fieldTypeIt = userTypes.find(baseTypeName(fieldType));
             llvm::Value* val;
             if (fieldTypeIt != userTypes.end() && fieldTypeIt->second.kind == UserTypeKind::Struct) {
@@ -4636,9 +4687,31 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
                 val = emitExpr((*arrLit)->elements[i]);
                 if (!val) return nullptr;
             }
-            val = castValue(val, llvm::cast<llvm::StructType>(structVal->getType())->getElementType(i), fieldType,
+            val = castValue(val, llvm::cast<llvm::StructType>(structVal->getType())->getElementType(idx), fieldType,
                             resolveTypeName(getExpressionType((*arrLit)->elements[i], false), false), (*arrLit)->pos);
-            structVal = builder->CreateInsertValue(structVal, val, i);
+            structVal = builder->CreateInsertValue(structVal, val, idx);
+        }
+        for (size_t i = (*arrLit)->elements.size(); i < names.size(); i++) {
+            std::string fieldType = getFieldType(resolved, names[i]);
+            int idx = getFlattenedFieldIndex(resolved, names[i]);
+            if (idx == -1) continue;
+            llvm::Value* val = nullptr;
+            if (classTy) {
+                const auto& field = structInfo.classFields[i];
+                if (field.defaultValue.index() == 0) continue;
+                val = emitExpr(field.defaultValue);
+            } else {
+                const auto& field = structInfo.fields[i];
+                if (field.defaultValue.index() == 0) continue;
+                val = emitExpr(field.defaultValue);
+            }
+            if (!val) return nullptr;
+            val = castValue(
+                val, structTy->getElementType(idx), fieldType,
+                resolveTypeName(getExpressionType(classTy ? structInfo.classFields[i].defaultValue : structInfo.fields[i].defaultValue, false),
+                                false),
+                (*arrLit)->pos);
+            structVal = builder->CreateInsertValue(structVal, val, idx);
         }
         return structVal;
     }
@@ -5317,6 +5390,8 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                     typeName = "pointer";
                 if (auto structTy = llvm::dyn_cast<llvm::StructType>(argTy)) typeName = structTy->getName().str();
                 return builder->CreateGlobalString(typeName);
+            } else if (funcName == "`is_unsigned" && call.arg_nodes.size() == 1) {
+                return builder->getInt1(is_unsigned_type(getExpressionType(call.arg_nodes.back(), false)));
             } else if (funcName == "`cast" && call.arg_nodes.size() >= 2) {
                 llvm::Value* value = emitExpr(call.arg_nodes.front());
                 if (!value) return nullptr;
@@ -6887,9 +6962,7 @@ llvm::Value* LLVMCompiler::emitExpr(const AnyNode& node) {
         }
         if (stmts->is_scoped) exitScope();
         if (!stmt_out) {
-            if (builder->GetInsertBlock()->hasTerminator()) {
-                return nullptr;
-            }
+            if (builder->GetInsertBlock()->hasTerminator()) { return nullptr; }
             cg_error(get_pos(stmts), "final line of statement expression was not a expression", "QC-STM2");
             return nullptr;
         }

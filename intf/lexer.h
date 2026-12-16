@@ -31,7 +31,7 @@ inline bool is_keyword(const std::string& id) {
         /* nullptr */ id == "nullptr" ||
         /* storage modifiers */ id == "out" || id == "inout" || id == "volatile" || id == "restrict" ||
         /* more types */ id == "byte" || id == "nibble" || id == "addr_t" ||
-        /* class stuff */ id == "friend" || id == "friendly" || id == "static" || id == "abstract" || id == "final" ||
+        /* class stuff */ id == "friend" || id == "friendly" || id == "static" || id == "abstract" || id == "final" || id == "explicit" ||
         /* more  class stuff */ id == "public" || id == "protected" || id == "private" || id == "virtual" || id == "override" ||
         /* defer */ id == "defer" || id == "errdefer" ||
         /* concepts */ id == "concept" || id == "proves" || id == "with_proof" || id == "_of" || id == "at_least" || id == "all_of" ||

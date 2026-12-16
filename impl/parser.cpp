@@ -3234,10 +3234,8 @@ Prs Parser::assignment_expr() {
         this->current_tok.type == TokenType::WRAP_MINUS_EQ || this->current_tok.type == TokenType::WRAP_MUL_EQ ||
         this->current_tok.type == TokenType::SAT_PLUS_EQ || this->current_tok.type == TokenType::SAT_MINUS_EQ ||
         this->current_tok.type == TokenType::SAT_MUL_EQ || this->current_tok.type == TokenType::SAT_LSH_EQ) {
-        bool is_var = std::holds_alternative<VarAccessNode*>(left);
         bool is_array_access = std::holds_alternative<ArrayAccessNode*>(left);
         bool is_prop = std::holds_alternative<PropertyAccessNode*>(left);
-        bool is_deref = std::holds_alternative<UnaryOpNode*>(left) && std::get<UnaryOpNode*>(left)->op_tok.type == TokenType::MUL;
         Token op_tok = this->current_tok;
         this->advance();
         AnyNode right;
@@ -4003,6 +4001,10 @@ Prs Parser::statement() {
                         if (res.error) return res.to_prs();
                         mi.parentConstructorCall = *std::get_if<CallNode*>(&node);
                     }
+                    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "explicit") {
+                        mi.is_explicit = true;
+                        this->advance();
+                    }
                     if (this->current_tok.type == TokenType::SEMICOLON) {
                         this->advance();
                         this->current_generics = old_generics;
@@ -4350,7 +4352,6 @@ Prs Parser::statement() {
                 return res.to_prs();
             }
             std::string field_type = type_list[0].value;
-            int array_dims = 0;
             while (this->current_tok.type == TokenType::LBRACKET) {
                 this->advance();
                 field_type += "[";
@@ -4513,7 +4514,6 @@ Prs Parser::statement() {
         while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
 
             std::string field_type;
-            bool is_user_type = false;
             if (this->current_tok.type == TokenType::IDENTIFIER) {
                 field_type = parseTypeString();
             } else if (this->current_tok.type == TokenType::KEYWORD) {
@@ -4606,9 +4606,7 @@ Prs Parser::statement() {
         std::vector<StructField> fields;
 
         while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
-
             std::string field_type;
-            bool is_user_type = false;
             if (this->current_tok.type == TokenType::IDENTIFIER) {
                 field_type = parseTypeString();
             } else if (this->current_tok.type == TokenType::KEYWORD) {
@@ -4638,7 +4636,12 @@ Prs Parser::statement() {
             }
 
             for (int i = 0; i < array_dims; ++i) field_type += "[]";
-
+            AnyNode default_value = std::monostate{};
+            if (this->current_tok.type == TokenType::EQ) {
+                this->advance();
+                default_value = res.reg(this->text_unops());
+                if (res.error) return res.to_prs();
+            }
             if (this->current_tok.type != TokenType::SEMICOLON) {
                 res.failure(new MissingSemicolonError(this->current_tok.pos));
                 return res.to_prs();
@@ -4648,7 +4651,7 @@ Prs Parser::statement() {
                 res.failure(new InvalidSyntaxError("QC-ST01: Duplicate field in struct", this->current_tok.pos));
                 return res.to_prs();
             }
-            fields.push_back({field_name.value, field_type});
+            fields.push_back({field_name.value, field_type, default_value});
         }
         if (this->current_tok.type != TokenType::RBRACE) {
             res.failure(new InvalidSyntaxError("QC-S073: Expected '}' at end of struct", this->current_tok.pos));
@@ -4907,7 +4910,6 @@ Prs Parser::statement() {
             return res.to_prs();
         }
         this->advance();
-        int defNumber = 0;
         std::vector<ConceptInfo::Block> blocks;
         std::vector<std::pair<int, ConceptInfo::DefaultBlock>> defaultBlocks;
         while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
@@ -5040,7 +5042,6 @@ Prs Parser::statement() {
                 std::vector<StructField> fields;
                 while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
                     std::string field_type;
-                    bool is_user_type = false;
                     if (this->current_tok.type == TokenType::IDENTIFIER) {
                         field_type = parseTypeString();
                     } else if (this->current_tok.type == TokenType::KEYWORD) {
@@ -5067,6 +5068,12 @@ Prs Parser::statement() {
                         array_dims++;
                     }
                     for (int i = 0; i < array_dims; ++i) field_type += "[]";
+                    AnyNode default_value = std::monostate{};
+                    if (this->current_tok.type == TokenType::EQ) {
+                        this->advance();
+                        default_value = res.reg(this->text_unops());
+                        if (res.error) return res.to_prs();
+                    }
                     if (this->current_tok.type != TokenType::SEMICOLON) {
                         res.failure(new MissingSemicolonError(this->current_tok.pos));
                         return res.to_prs();
@@ -5076,7 +5083,7 @@ Prs Parser::statement() {
                         res.failure(new InvalidSyntaxError("QC-ST01: Duplicate field in struct", this->current_tok.pos));
                         return res.to_prs();
                     }
-                    fields.push_back({field_name.value, field_type});
+                    fields.push_back({field_name.value, field_type, default_value});
                 }
                 if (this->current_tok.type == TokenType::RBRACE) this->advance();
                 v.structFields = fields;
@@ -5112,7 +5119,7 @@ Prs Parser::statement() {
         this->advance();
         tok = this->current_tok;
     }
-    if (tok.type == TokenType::KEYWORD || tok.type == TokenType::IDENTIFIER && tok.value != "this" || tok.type == TokenType::LPAREN) {
+    if (tok.type == TokenType::KEYWORD || (tok.type == TokenType::IDENTIFIER && tok.value != "this") || tok.type == TokenType::LPAREN) {
         if (tok.type == TokenType::IDENTIFIER) {
             Token saved_tok = this->current_tok;
             size_t saved_index = this->index;
@@ -5727,7 +5734,6 @@ Prs Parser::statement() {
             if (op_tok.type == TokenType::EQ) {
                 this->advance();
                 AnyNode right;
-                size_t next_i = index + 1;
                 right = res.reg(this->text_unops());
                 return res2.success(new AssignExprNode(node, op_tok, right));
             } else {

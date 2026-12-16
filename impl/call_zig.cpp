@@ -1,4 +1,4 @@
-#include "zig_bridge.h"
+#include "call_zig.h"
 #include "errors.h"
 extern "C" {
 Error* make_zig_translate_error(Slice details) {

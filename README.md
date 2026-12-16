@@ -5,23 +5,52 @@
 ```qc
 #include <stdint.h>
 #include <stdio.h>
-struct Register {
-    volatile uint64_t value; 
+concept Unsigned {
+    all_of(Proving p) {
+        `is_unsigned(p);
+    }
+}
+struct Register<T(proves Unsigned:)> {
+    volatile T value;
 };
+uint32_t proves Unsigned;
+enum Error {
+    _;
+    NoValue;
+}
+type Res = uint32_t | Error;
+Res getValue(Register<uint32_t> r) {
+    comptime if (`has_field(Register<uint32_t>, "value")) {
+        return r.value;
+    } else {
+        return Error.NoValue;
+    }
+}
+uint32_t crc32(uint8_t *data, addr_t length) {
+    uint32_t crc = 0xFFFFFFFF;
+    for (addr_t i = 0; i < length; i++) {
+        crc ^= data[i];
+        for (int j = 0; j < 8; j++)
+        {
+            if (crc & 1) crc = (crc >> 1) ^ 0xEDB88320;
+            else crc >>= 1;
+        }
+    }
+    return crc ^ 0xFFFFFFFF;
+}
 int main() {
-    volatile uint64_t *p = `mapped_ptr(0xB8000 as uintptr_t);
-    *p = 0x05'43'05'63'05'69'05'74uz;
-    *(p + 1) = 0x05'72'05'61'05'75'05'51uz;
-    Register *reg = `malloc(sizeof Register);
-    if (!reg) return 1;
-    defer `free(reg);
-    *reg = Register{};
-    reg->value = 0xde'ad'be'ef'de'ad'be'efuz;
-    printf("Register @ %p = 0x%llx\n", reg, reg->value);
-    return reg->value == 0xde'ad'be'ef'de'ad'be'efuz ? 0 : 1;
+    Register<uint32_t> r = Register<uint32_t>{ .value = 0xde'ad'be'ef };
+    uint32_t val = getValue(r) catch (e) {
+        `inline("hlt", "");
+        return 1;
+    };
+    uint32_t crc = crc32(&val, sizeof val);
+    printf("CRC32: 0x%08x\n", crc);
+    return 0;
 }
 ```
->  On a hosted OS with virtual memory, dereferencing 0xB8000 (the physical VGA text buffer) will segfault.
+
+> On a hosted OS with virtual memory, dereferencing 0xB8000 (the physical VGA text buffer) will segfault.
 
 Book is [here](https://youg-otricked.github.io/QCBook/).
 
@@ -112,7 +141,7 @@ Moderate
 └─ Deprecations
 
 Minor
-└─ Returning Stmts 
+└─ Returning Stmts
 
 Patch
 └─ N/A
@@ -1116,21 +1145,5 @@ Src can be found in the bench<...> files in the project root.
 ## Known Limitations
 
 Volatile does not exist on structs or class fields, and does not work on property accesses. In general, volatile is not 100%.
-
-## Standard Library Namespaces:
-
-```
-Errors
-CoreConcepts
-Vector
-List
-Array
-Math
-Unordered
-String
-Owned
-IO
-Filesystem
-```
 
 Made by [Luca Fazio](https://github.com/Youg-Otricked)

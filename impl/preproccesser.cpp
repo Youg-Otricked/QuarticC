@@ -325,7 +325,6 @@ PreprocessResult preprocess_includes(std::string& source, const std::string& cur
             size_t region_end = endif_line_end == std::string::npos ? source.size() : endif_line_end + 1;
             std::string replacement;
             replacement.reserve(region_end - directive_pos);
-            size_t kept_pos = body_start;
             for (size_t i = directive_pos; i < region_end; ++i) {
                 bool is_kept = i >= body_start && i < body_end;
                 if (is_kept) {

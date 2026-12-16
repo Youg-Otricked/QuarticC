@@ -229,6 +229,7 @@ struct ParamTypeInfo {
 struct StructField {
     std::string name;
     std::string type;
+    AnyNode defaultValue;
 };
 struct EnumEntry {
     std::string memberName;
@@ -257,6 +258,7 @@ class ClassMethodInfo {
     bool is_override = false;
     bool is_virtual = false;
     bool is_header = false;
+    bool is_explicit = false;
     std::vector<Token> modifiers;
     std::vector<GenericType> generics;
     std::string print() {
@@ -264,11 +266,11 @@ class ClassMethodInfo {
         if (is_final) res += "final ";
         if (is_virtual) res += "virtual ";
         res += access + " " + name_tok.value + "(";
-        for (int i = 0; i < return_types.size(); i++) {
+        for (size_t i = 0; i < return_types.size(); i++) {
             res += return_types[i].value;
             if (i + 1 < return_types.size()) { res += ", "; }
         }
-        for (int i = 0; i < params.size(); i++) {
+        for (size_t i = 0; i < params.size(); i++) {
             res += params[i].toString();
             if (i + 1 < return_types.size()) res += ", ";
         }
