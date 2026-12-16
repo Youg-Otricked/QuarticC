@@ -5,7 +5,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-const static char* quarticc_version = "\"x1.0.48R\"";
+const static char* quarticc_version = "\"x1.5.6\"";
 extern "C" const char _binary_runtime_ll_start[];
 extern "C" const size_t _binary_runtime_ll_size;
 namespace run {

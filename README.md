@@ -160,44 +160,7 @@ Standard IO.
 
 # Upcoming Deprecations:
 
-Large amounts of intrinsic functions. Assume no intrinsics that are c-backed other than conversions files and heap will be available.
-
-## Feature Roadmap
-
-| Category            | Feature                                                       | Status  |
-| ------------------- | ------------------------------------------------------------- | ------- |
-| **Core Logic**      | Variables & Types (`int`, `float`, `double`, `char`, `bool`)  | Done    |
-|                     | Constants (`const`) & `auto` Inference                        | Done    |
-|                     | Long and Short types                                          | Done    |
-| **Operators**       | Standard Math & Expressions (includes `#^` power operator)    | Done    |
-|                     | Control Flow (`if/else`, `switch`, `while`, `for`, `foreach`) | Done    |
-| **Functions**       | Functions with Default Parameters                             | Done    |
-|                     | Lambdas & Higher-Order Functions                              | Done    |
-|                     | **Native Multi-Return Values**                                | Done    |
-| **Data Structures** | Arrays                                                        | Done    |
-|                     | Enums                                                         | Done    |
-| **Advanced**        | Structs, Classes, & Namespaces                                | Done    |
-|                     | Union Types (TypeScript-style)                                | Done    |
-|                     | Advanced OOP & Operator Overloading                           | Done    |
-|                     | Manual Memory Management                                      | Done    |
-|                     | Stdlib Part 1 & 2                                             | Done    |
-|                     | Stdlib Part 3                                                 | Done    |
-|                     | Stdlib Part 4                                                 | Planned |
-|                     | Inline ASM                                                    | Done    |
-|                     | Generics                                                      | Done    |
-|                     | Classes                                                       | Done    |
-|                     | Structs                                                       | Done    |
-|                     | Unions                                                        | Done    |
-|                     | Functions & Methods                                           | Done    |
-|                     | Variadic Generic Arguments                                    | Planned |
-|                     | `restrict`, `out`, `inout`, `volatile`                        | Done    |
-|                     | Extern                                                        | Done    |
-|                     | Bitwise Logic                                                 | Done    |
-|                     | Really fancy operator overloads                               | Done    |
-|                     | Try/Catch                                                     | Done    |
-|                     | Error message quality and helpfulness upgrade                 | Done    |
-
-See the full list of remaining features in the [roadmap](https://github.com/Youg-Otricked/QuarticC/blob/master/notes/roadmap.md).
+Most of if not all remaining C-backed intrinsics.
 
 # Contributing
 
@@ -423,7 +386,8 @@ QuarticC follows four core rules:
 - Forced Cleanliness: QuarticC is designed to reward readable code. Language features should make the obvious solution the clean solution. Clean is not defined as 'Convenient for language', it means what it should be. Clean is not a "pythonic" equivalent; it is self-explanatory.
 - Your Memory, Your Problem: QuarticC does not prevent dangerous code. It expects the programmer to understand the consequences. If you want, you can write a segfault handler with a segfault in it. QuarticC is strongly typed, but union types are designed to be ergonomic rather than restrictive. Unlike Rust or TypeScript, QuarticC does not force exhaustive narrowing before every union operation. I will give you a loaded shotgun. If you blow your leg off, don't blame the gunsmith.
 - No Hiding: QuarticC is an explicit language, so your code does what it looks like it does. Nothing is hidden inside the parser while pretending to be stdlib, nothing is hidden away in some back catacomb. If it is an intrinsic, it says it is.
-- No Excessive Syntax: No capture lists on lambdas, no templates, no infinite <>, no Rust "bird droppings", no ! and @ everywhere.
+- No Excessive Syntax: No capture lists on lambdas, no templates, no infinite <>, no Rust "bird droppings".
+- No Non-_Expectable_ Control Flow: Operator overloads are allowed: They are a really nice feature to have. Undeterminable control flow is not. This is why there is no operator&: Any type is valid for the & operator, thus it should not be able to perform control flow. Meanwhile, for situations such as class + otherclass, the only way that would compile is with a overload. Thus, it's overloadable.
 
 ## Compiler Architecture
 

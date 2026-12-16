@@ -12,6 +12,7 @@ FILES=(
     "runtime.cpp"
     "impl/compiler_run.cpp"
     "README.md"
+    "intf/main.h"
 )
 for file in "${FILES[@]}"; do
     if [ ! -f "$file" ]; then
