@@ -30,7 +30,6 @@ review/*
 core.*
 .*.dot
 *.dot
-todo.txt
 /std_outs/
 .cmake
 logs/*

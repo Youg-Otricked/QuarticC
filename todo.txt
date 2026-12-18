@@ -1,0 +1,42 @@
+define macros for clang parser
+unamed unions
+raw identifiers
+include-zig:
+bitCast, alignOf, offsetOf, bitOffsetOf, fieldParentPtr, typeName, FieldType, tagName, field, call
+typeinfo????
+bitfields
+#include<zig>
+comptime in include zig.
+coroutines:
+typeof in generic params, Type { expr } in concepts e.g.
+int { 1 + 1 }
+And type must ==.
+co_await
+misc:
+variadic tuples / structs / generics:
+(...): can recieve any tuple (1, 2, 3, 4, 1, "hello", 0.0f), sizeof... gets length.
+Variadic generic args: Like a variadic tuple but with types. Typle... = unpack into args for types. 
+myfunc(typle...) = expad into actual arguments.
+expression(thing...) = expand pack into function.
+exprewssion(thing)... = repeat expression for every value in typle. Can iterate over typle with language features. 
+can .NUM typle. 
+Can unpack into generics. sizeof... returns number of types in pack at compile time. 
+Typle pack arguments can be used like (pack (operator) ...) or (... (operator) pack) which becomes (pack.0 operator ...) or (pack.0 operator (pack.1...)  compile errors if empty. (init + ... + pack) doest compiel error jusjt becomes init.
+...typle... becomes only unique types in typle.
+type T = t | ...; = create a tagged union with every type in typle.
+union T {
+    types... args;
+} = create a union with every type.
+Computed Gep for Tuple/Typle.i
+hashing, caching, incremental builds, multiple .o's linking into one file.
+more reference hell
+add patterns to lings
+add a tool that turns a file into just it's header
+more errors, etc
+#embed
+More ownership style rule types in stl. NOT SMARTPOINTERS. Just rule types. 
+deleted constructors. 
+comptime.
+include-cpp:
+some form of multiple inheritence + virtual inheritence.
+pointer-to-member.

@@ -695,6 +695,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
             std::unordered_map<std::string, std::unordered_map<std::string, llvm::GlobalVariable*>> db_globals;
             std::unordered_map<std::string, std::map<std::string, llvm::Function*>> db_specialized;
             std::vector<std::string> sorted_files;
+            std::unordered_map<std::string, std::unordered_map<std::string, ConceptProvee>> db_proof;
             std::unordered_set<std::string> sort_visited;
             std::function<void(const std::string&)> sort_visit = [&](const std::string& p) {
                 if (sort_visited.count(p)) return;
@@ -719,6 +720,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 std::unordered_map<std::string, llvm::GlobalVariable*> visGlobals;
                 std::unordered_map<std::string, llvm::FunctionType*> visLamb;
                 std::map<std::string, llvm::Function*> visSpec;
+                std::unordered_map<std::string, ConceptProvee> visProofCache;
                 auto& directMap = file_included_namespaces[filepath];
                 for (auto const& dep_p : reach[filepath]) {
                     if (!db_sigs.count(dep_p)) continue;
@@ -744,6 +746,8 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                         if (want(k)) visLamb[k] = v;
                     for (auto const& [k, v] : db_globals.at(dep_p))
                         if (want(k)) visGlobals[k] = v;
+                    for (auto const& [k, v] : db_proof.at(dep_p))
+                        if (want(k)) visProofCache[k] = v;
                     for (auto const& [k, v] : db_specialized.at(dep_p)) {
                         bool ok = !isDirect;
                         if (isDirect)
@@ -765,7 +769,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 LLVMCompiler comp(types, master_module, context, diBuilder, compileUnit, filepath == file);
                 comp.config = config;
                 std::vector<CTError> errs = comp.compile(file_asts[filepath].statements, visSigs, visFDefs, visTypeStr, visLen, visVars, visLamb,
-                                                         visSpec, visGlobals);
+                                                         visSpec, visGlobals, visProofCache);
                 if (config.progress) {
                     std::cout << "[DONE COMPILING] " << filepath << '\n';
                     std::cout.flush();
@@ -776,6 +780,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                                                err.is_warning ? "Warning" : "Error"});
                     break;
                 }
+                db_proof[filepath] = comp.proof_cache;
                 db_sigs[filepath] = comp.functionSignatures;
                 db_fDefs[filepath] = comp.functionDefs;
                 db_typeStrings[filepath] = comp.arrayTypeStringsStack[0];

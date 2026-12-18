@@ -91,6 +91,13 @@ llvm::Type* LLVMCompiler::llvmTypeFor(std::string qcType) {
         return llvm::ArrayType::get(elemTy, count);
     }
     if (type.ends_with("&") || type.ends_with("*")) { return builder->getPtrTy(); }
+    if (type == "unit") {
+        if (!unitType) {
+            unitType = getOrCreateStructType("unit");
+            unitType->setBody({});
+        }
+        return unitType;
+    }
     if (type == "int" || type == "i32u_t") return builder->getInt32Ty();
     if (type == "short int" || type == "i16u_t") return builder->getInt16Ty();
     if (type == "long int") return builder->getIntNTy(getPtrSize());
@@ -160,7 +167,7 @@ llvm::Type* LLVMCompiler::llvmTypeFor(std::string qcType) {
     return nullptr;
 }
 bool LLVMCompiler::fulfillsGenericConstraints(std::vector<GenericType> generics, std::vector<std::string> genericParams, Position pos) {
-    for (int i = 0; i < generics.size(); i++) {
+    for (size_t i = 0; i < generics.size(); i++) {
         GenericType generic = generics[i];
         if (genericParams.size() <= i) {
             if (generic.defaultValue.empty()) {
@@ -210,9 +217,7 @@ bool LLVMCompiler::fulfillsGenericConstraints(std::vector<GenericType> generics,
                     }
                     std::string base = baseTypeName(typeName);
                     if (!userTypes.count(base)) { return false; }
-                    return std::ranges::any_of(userTypes[base].provees, [&](const ConceptProvee& proved) {
-                        return resolveTypeName(proved.conceptName.value, false) == resolvedConcept;
-                    });
+                    return proveConceptForType(resolvedConcept, typeName, pos, {}, {});
                 };
                 std::vector<std::string> tokens;
                 {
@@ -365,7 +370,7 @@ bool LLVMCompiler::fulfillsGenericConstraints(std::vector<GenericType> generics,
 };
 ConceptInfo LLVMCompiler::generateGenericConcept(std::string conceptName, UserTypeInfo conceptInfo, std::vector<std::string> genericParams) {
     std::string mangled_concept_name = conceptName + "<";
-    for (int j = 0; j < conceptInfo.generics.size(); j++) {
+    for (size_t j = 0; j < conceptInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = conceptInfo.generics[j].defaultValue;
@@ -453,7 +458,7 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         }
     }
     std::string mangled_class_name = className + "<";
-    for (int j = 0; j < classInfo.generics.size(); j++) {
+    for (size_t j = 0; j < classInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = classInfo.generics[j].defaultValue;
@@ -476,6 +481,10 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
     auto oldGenericTypes = this->currentGenericTypes;
     auto oldGenericTypeStrings = currentGenericTypeStrings;
     auto oldNonTypeGenerics = currentNonTypeGenericValues;
+    bool oldDeducing = deducingReturn;
+    auto oldReturnConcept = returnConcept;
+    deducingReturn = false;
+    returnConcept.clear();
     if (!fulfillsGenericConstraints(classInfo.generics, genericParams, classInfo.pos)) {
         this->currentGenericTypes = oldGenericTypes;
         currentGenericTypeStrings = oldGenericTypeStrings;
@@ -493,6 +502,8 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         }
         namespaceStack.push_back(classInfo.namespace_path.substr(start));
     }
+
+    namespaceStack.push_back(topLevel(mangled_class_name));
     std::vector<llvm::Type*> fieldTypes;
     bool hasVptr = false;
     std::function<void(const std::string&, std::unordered_map<std::string, std::string>)> collectFields =
@@ -624,7 +635,19 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         for (auto& param : method.params) { methodName += "_" + (param.signature.has_value() ? std::string("fn") : param.type.value); }
         std::vector<llvm::Type*> paramTypes;
         paramTypes.push_back(llvm::PointerType::get(context, 0));
-        llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+        llvm::FunctionType* baseFuncTy = nullptr;
+        bool savedDeducingReturn = deducingReturn;
+        std::string savedRetConcept = returnConcept;
+        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            deducingReturn = true;
+            returnConcept = method.return_types[0].value;
+            baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+        } else {
+            deducingReturn = false;
+            returnConcept = "";
+            baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+        }
         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
         llvm::Function* fn = module->getFunction(methodName);
@@ -637,7 +660,7 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
             fn->addFnAttr(llvm::Attribute::OptimizeNone);
             fn->addFnAttr("noipa");
         }
-        for (int i = 1; i < fnTy->getNumParams(); i++) {
+        for (size_t i = 1; i < fnTy->getNumParams(); i++) {
             if (method.params[i - 1].type.value.starts_with("out ")) {
                 fn->addParamAttr(i, llvm::Attribute::WriteOnly);
                 fn->addParamAttr(i, llvm::Attribute::getWithCaptureInfo(context, llvm::CaptureInfo::none()));
@@ -646,6 +669,8 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
             }
             if (method.params[i - 1].type.value.ends_with("restrict")) { fn->addParamAttr(i, llvm::Attribute::NoAlias); }
         }
+        deducingReturn = savedDeducingReturn;
+        returnConcept = savedRetConcept;
         classMethods[mangled_class_name][method.name_tok.value].push_back(fn);
     }
     generateVtable(mangled_class_name, &classInfo);
@@ -653,7 +678,19 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         auto& method = classInfo.classMethods[methodIdx];
         if (!method.is_static) continue;
         std::string mangledName = mangled_class_name + "::" + method.name_tok.value;
-        llvm::FunctionType* fnTy = llvmFuncTypeFor(method.return_types, method.params);
+        llvm::FunctionType* fnTy = nullptr;
+        bool savedDeducingReturn = deducingReturn;
+        std::string savedRetConcept = returnConcept;
+        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            deducingReturn = true;
+            returnConcept = method.return_types[0].value;
+            fnTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+        } else {
+            deducingReturn = false;
+            returnConcept = "";
+            fnTy = llvmFuncTypeFor(method.return_types, method.params);
+        }
         llvm::Function* fn = module->getFunction(mangledName);
         if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, mangledName, module); }
         llvm::SmallVector<llvm::Metadata*, 4> retTypes;
@@ -673,13 +710,34 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
             }
             if (method.params[i].type.value.ends_with("restrict")) { fn->addParamAttr(i, llvm::Attribute::NoAlias); }
         }
+        deducingReturn = savedDeducingReturn;
+        returnConcept = savedRetConcept;
         functionDefs[mangledName] = funcDefFromClassMethod(method, mangled_class_name);
     }
     for (size_t methodIdx = 0; methodIdx < classInfo.classMethods.size(); methodIdx++) {
         auto& method = classInfo.classMethods[methodIdx];
-        if (method.is_static || method.is_header) continue;
+        bool savedDeducingReturn = deducingReturn;
+        std::string savedRetConcept = returnConcept;
+        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            deducingReturn = true;
+            returnConcept = method.return_types[0].value;
+        } else {
+            deducingReturn = false;
+            returnConcept = "";
+        }
+
+        if (method.is_static || method.is_header) {
+            if (deducingReturn)
+                cg_error(method.name_tok.pos, "deduced function return types cannot be in function prototypes, only definitions.", "QC-DEDU");
+            deducingReturn = savedDeducingReturn;
+            returnConcept = savedRetConcept;
+            continue;
+        }
         if (std::find(genericMethodIndices[baseTypeName(className)].begin(), genericMethodIndices[baseTypeName(className)].end(), methodIdx) !=
             genericMethodIndices[baseTypeName(className)].end()) {
+            deducingReturn = savedDeducingReturn;
+            returnConcept = savedRetConcept;
             continue;
         }
         llvm::Function* fn = nullptr;
@@ -908,8 +966,11 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                 currentTarget = layerFunc;
             }
         }
+        deducingReturn = savedDeducingReturn;
+        returnConcept = oldReturnConcept;
     }
-    proveConceptsForTypeInfo(mangled_class_name, classInfo);
+    deducingReturn = oldDeducing;
+    returnConcept = oldReturnConcept;
     namespaceStack = oldNamespaceStack;
     this->currentGenericTypes = oldGenericTypes;
     this->currentGenericTypeStrings = oldGenericTypeStrings;
@@ -935,7 +996,7 @@ llvm::StructType* LLVMCompiler::generateGenericStruct(std::string structName, Us
         }
     }
     std::string mangled_struct_name = structName + "<";
-    for (int j = 0; j < structInfo.generics.size(); j++) {
+    for (size_t j = 0; j < structInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = structInfo.generics[j].defaultValue;
@@ -971,6 +1032,8 @@ llvm::StructType* LLVMCompiler::generateGenericStruct(std::string structName, Us
         }
         namespaceStack.push_back(structInfo.namespace_path.substr(start));
     }
+
+    namespaceStack.push_back(topLevel(mangled_struct_name));
     std::vector<llvm::Type*> fieldTypes;
     for (StructField field : structInfo.fields) {
         field.type = resolveTypeName(field.type, false);
@@ -993,7 +1056,6 @@ llvm::StructType* LLVMCompiler::generateGenericStruct(std::string structName, Us
         llvm::Type* ty = llvmTypeFor(field.type);
         fieldTypes.push_back(ty);
     }
-    proveConceptsForTypeInfo(mangled_struct_name, structInfo);
     if (structTypes[mangled_struct_name]->isOpaque()) { structTypes[mangled_struct_name]->setBody(fieldTypes); }
     namespaceStack = oldNamespaceStack;
     inProgressGenerics.erase(mangled_struct_name);
@@ -1004,7 +1066,7 @@ llvm::StructType* LLVMCompiler::generateGenericStruct(std::string structName, Us
 }
 llvm::StructType* LLVMCompiler::generateGenericRawUnion(std::string rawUnionName, UserTypeInfo rawUnionInfo, std::vector<std::string> genericParams) {
     std::string mangled_rawUnion_name = rawUnionName + "<";
-    for (int j = 0; j < rawUnionInfo.generics.size(); j++) {
+    for (size_t j = 0; j < rawUnionInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = rawUnionInfo.generics[j].defaultValue;
@@ -1028,6 +1090,7 @@ llvm::StructType* LLVMCompiler::generateGenericRawUnion(std::string rawUnionName
         }
         namespaceStack.push_back(rawUnionInfo.namespace_path.substr(start));
     }
+    namespaceStack.push_back(topLevel(mangled_rawUnion_name));
     llvm::StructType* rawUnionTy = getOrCreateStructType(mangled_rawUnion_name);
     inProgressGenerics.insert(mangled_rawUnion_name);
     auto oldGenericTypes = this->currentGenericTypes;
@@ -1036,7 +1099,6 @@ llvm::StructType* LLVMCompiler::generateGenericRawUnion(std::string rawUnionName
     if (!fulfillsGenericConstraints(rawUnionInfo.generics, genericParams, rawUnionInfo.pos)) return nullptr;
     rawUnionTy->setBody({getLargestRUType(rawUnionInfo)});
     rawUnionTypes[mangled_rawUnion_name] = rawUnionTy;
-    proveConceptsForTypeInfo(mangled_rawUnion_name, rawUnionInfo);
     namespaceStack = oldNamespaceStack;
     inProgressGenerics.erase(mangled_rawUnion_name);
     this->currentGenericTypes = oldGenericTypes;
@@ -1046,7 +1108,7 @@ llvm::StructType* LLVMCompiler::generateGenericRawUnion(std::string rawUnionName
 }
 llvm::StructType* LLVMCompiler::generateGenericEnum(std::string enumName, UserTypeInfo enumInfo, std::vector<std::string> genericParams) {
     std::string mangled_enum_name = enumName + "<";
-    for (int j = 0; j < enumInfo.generics.size(); j++) {
+    for (size_t j = 0; j < enumInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = enumInfo.generics[j].defaultValue;
@@ -1078,13 +1140,14 @@ llvm::StructType* LLVMCompiler::generateGenericEnum(std::string enumName, UserTy
     if (!fulfillsGenericConstraints(enumInfo.generics, genericParams, enumInfo.pos)) return nullptr;
     enumTy->setBody(getLargestDiscriminantType(enumInfo));
     enumTypes[mangled_enum_name] = enumTy;
+    enumIndexToMemberName[mangled_enum_name] = std::unordered_map<std::string, std::string>();
     for (size_t i = 0; i < enumInfo.enumEntries.size(); i++) {
         auto entry = enumInfo.enumEntries[i];
         std::string fullName = mangled_enum_name + "." + entry.memberName;
         for (std::string& tag : entry.tags) { tag = resolveTypeName(substituteGenerics(tag), false); }
         enumMemberInfo[fullName] = std::make_pair(entry.value, entry.tags);
+        enumIndexToMemberName[mangled_enum_name][entry.value] = entry.memberName;
     }
-    proveConceptsForTypeInfo(mangled_enum_name, enumInfo);
     namespaceStack = oldNamespaceStack;
     inProgressGenerics.erase(mangled_enum_name);
     this->currentGenericTypes = oldGenericTypes;
@@ -1094,7 +1157,7 @@ llvm::StructType* LLVMCompiler::generateGenericEnum(std::string enumName, UserTy
 }
 UserTypeInfo LLVMCompiler::generateGenericUnion(std::string unionName, UserTypeInfo unionInfo, std::vector<std::string> genericParams) {
     std::string mangled_union_name = unionName + "<";
-    for (int j = 0; j < unionInfo.generics.size(); j++) {
+    for (size_t j = 0; j < unionInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = unionInfo.generics[j].defaultValue;
@@ -1137,7 +1200,6 @@ UserTypeInfo LLVMCompiler::generateGenericUnion(std::string unionName, UserTypeI
         genericisedInfo.members.push_back({substituteGenerics(resolveTypeName(substituteGenerics(member.type)))});
     }
     unionTy->setBody({builder->getInt32Ty(), getLargestUType(genericisedInfo)});
-    proveConceptsForTypeInfo(mangled_union_name, unionInfo);
     substitutedUnions[mangled_union_name] = genericisedInfo;
     namespaceStack = oldNamespaceStack;
     inProgressGenerics.erase(mangled_union_name);
@@ -1148,7 +1210,7 @@ UserTypeInfo LLVMCompiler::generateGenericUnion(std::string unionName, UserTypeI
 }
 std::string LLVMCompiler::generateGenericAlias(std::string aliasName, UserTypeInfo aliasInfo, std::vector<std::string> genericParams) {
     std::string mangled_alias_name = aliasName + "<";
-    for (int j = 0; j < aliasInfo.generics.size(); j++) {
+    for (size_t j = 0; j < aliasInfo.generics.size(); j++) {
         std::string val;
         if (genericParams.size() <= j) {
             val = aliasInfo.generics[j].defaultValue;
@@ -1171,7 +1233,6 @@ std::string LLVMCompiler::generateGenericAlias(std::string aliasName, UserTypeIn
         currentNonTypeGenericValues = oldNonTypeGenerics;
         return "";
     }
-    proveConceptsForTypeInfo(mangled_alias_name, aliasInfo);
     std::string substituted = substituteGenerics(resolveTypeName(aliasInfo.aliasTarget, false));
     typeAliases[mangled_alias_name] = substituted;
     inProgressGenerics.erase(mangled_alias_name);
@@ -1195,6 +1256,7 @@ void LLVMCompiler::generateStruct(const std::string& mapKey, UserTypeInfo& info)
         }
         namespaceStack.push_back(info.namespace_path.substr(start));
     }
+    namespaceStack.push_back(topLevel(mapKey));
     for (StructField field : info.fields) {
         field.type = resolveTypeName(field.type, false);
         if (!resolveTypeName(field.type, false).ends_with("*")) {
@@ -1219,6 +1281,7 @@ void LLVMCompiler::generateStruct(const std::string& mapKey, UserTypeInfo& info)
             return;
         }
     }
+    namespaceStack.pop_back();
     if (structTypes[mapKey]->isOpaque()) { structTypes[mapKey]->setBody(fieldTypes); }
     namespaceStack = oldNamespaceStack;
 }
@@ -1247,6 +1310,7 @@ void LLVMCompiler::generateClass(const std::string& mapKey, UserTypeInfo& info) 
         }
         namespaceStack.push_back(info.namespace_path.substr(start));
     }
+    namespaceStack.push_back(topLevel(mapKey));
     bool noParent = info.baseClassName.empty();
     std::vector<llvm::Type*> fieldTypes;
     bool hasVptr = false;
@@ -1354,6 +1418,15 @@ void LLVMCompiler::generateClass(const std::string& mapKey, UserTypeInfo& info) 
                        "when they require non-POD behavior.");
         }
     }
+    int i = 1;
+    if (info.has_vptr) i--;
+    for (const auto& field : fieldTypes) {
+        if (field == nullptr) {
+            cg_error(info.pos, "failed to resolve field " + std::to_string(i) + " type", "QC-CSTY");
+            return;
+        }
+        i++;
+    }
     if (classTypes[mapKey]->isOpaque()) { classTypes[mapKey]->setBody(fieldTypes); }
     namespaceStack = oldNamespaceStack;
 }
@@ -1405,11 +1478,13 @@ void LLVMCompiler::createUserTypes() {
             }
             genericEnums[mapKey] = false;
             enumTypes[mapKey] = getOrCreateStructType(mapKey);
+            enumIndexToMemberName[mapKey] = std::unordered_map<std::string, std::string>();
             for (size_t i = 0; i < info.enumEntries.size(); i++) {
                 auto entry = info.enumEntries[i];
                 for (std::string& tag : entry.tags) { tag = resolveTypeName(substituteGenerics(tag), false); }
                 std::string fullName = mapKey + "." + entry.memberName;
                 enumMemberInfo[fullName] = std::make_pair(entry.value, entry.tags);
+                enumIndexToMemberName[mapKey][entry.value] = entry.memberName;
             }
             namespaceStack = savedNamespaceStack;
         }
@@ -1485,6 +1560,7 @@ void LLVMCompiler::createUserTypes() {
             }
             namespaceStack.push_back(info.namespace_path.substr(start));
         }
+        namespaceStack.push_back(mapKey);
         std::unordered_map<std::string, int> nameCounts;
         for (auto& method : info.classMethods) { nameCounts[method.name_tok.value]++; }
         if (info.kind != UserTypeKind::Class || !info.generics.empty()) {
@@ -1495,7 +1571,19 @@ void LLVMCompiler::createUserTypes() {
             auto& method = info.classMethods[methodIdx];
             if (!method.is_static) continue;
             std::string mangledName = mapKey + "::" + method.name_tok.value;
-            llvm::FunctionType* fnTy = llvmFuncTypeFor(method.return_types, method.params);
+            llvm::FunctionType* fnTy = nullptr;
+            bool savedDeducingReturn = deducingReturn;
+            std::string savedRetConcept = returnConcept;
+            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+                deducingReturn = true;
+                returnConcept = method.return_types[0].value;
+                fnTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+            } else {
+                deducingReturn = false;
+                returnConcept = "";
+                fnTy = llvmFuncTypeFor(method.return_types, method.params);
+            }
             llvm::Function* fn = module->getFunction(mangledName);
             if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, mangledName, module); }
             llvm::SmallVector<llvm::Metadata*, 4> retTypes;
@@ -1516,6 +1604,8 @@ void LLVMCompiler::createUserTypes() {
                 if (method.params[i].type.value.ends_with("restrict")) { fn->addParamAttr(i, llvm::Attribute::NoAlias); }
             }
             functionDefs[mangledName] = funcDefFromClassMethod(method, mapKey);
+            deducingReturn = savedDeducingReturn;
+            returnConcept = savedRetConcept;
         }
         for (size_t methodIdx = 0; methodIdx < info.classMethods.size(); methodIdx++) {
             auto& method = info.classMethods[methodIdx];
@@ -1532,7 +1622,19 @@ void LLVMCompiler::createUserTypes() {
             for (auto& param : method.params) { methodName += "_" + (param.signature.has_value() ? std::string("fn") : param.type.value); }
             std::vector<llvm::Type*> paramTypes;
             paramTypes.push_back(llvm::PointerType::get(context, 0));
-            llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+            llvm::FunctionType* baseFuncTy = nullptr;
+            bool savedDeducingReturn = deducingReturn;
+            std::string savedRetConcept = returnConcept;
+            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+                deducingReturn = true;
+                returnConcept = method.return_types[0].value;
+                baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+            } else {
+                deducingReturn = false;
+                returnConcept = "";
+                baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+            }
             for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
             llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
             llvm::Function* fn = module->getFunction(methodName);
@@ -1545,7 +1647,7 @@ void LLVMCompiler::createUserTypes() {
                 fn->addFnAttr("noipa");
             }
             fn->setMetadata("qc.return_types", llvm::MDNode::get(context, retTypes));
-            for (int i = 1; i < fnTy->getNumParams(); i++) {
+            for (size_t i = 1; i < fnTy->getNumParams(); i++) {
                 if (method.params[i - 1].type.value.starts_with("out ")) {
                     fn->addParamAttr(i, llvm::Attribute::WriteOnly);
                     fn->addParamAttr(i, llvm::Attribute::getWithCaptureInfo(context, llvm::CaptureInfo::none()));
@@ -1554,6 +1656,8 @@ void LLVMCompiler::createUserTypes() {
                 }
                 if (method.params[i - 1].type.value.ends_with("restrict")) { fn->addParamAttr(i, llvm::Attribute::NoAlias); }
             }
+            deducingReturn = savedDeducingReturn;
+            returnConcept = savedRetConcept;
             classMethods[mapKey][method.name_tok.value].push_back(fn);
         }
         namespaceStack = oldNamespaceStack;
@@ -1563,10 +1667,6 @@ void LLVMCompiler::createUserTypes() {
     }
     for (auto& [mapKey, info] : userTypes) {
         if (info.kind == UserTypeKind::Struct) { generateStruct(mapKey, info); }
-    }
-    for (auto& [mapKey, info] : userTypes) {
-        if (info.kind != UserTypeKind::Concept || !info.generics.empty()) continue;
-        proversFromConceptInfo(mapKey, info);
     }
     for (auto& [mapKey, info] : userTypes) {
         if (info.kind != UserTypeKind::Modifier) continue;
@@ -1742,16 +1842,19 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
     TokenType op = (*bin)->op_tok.type;
     if (op == TokenType::KEYWORD) {
         if ((*bin)->op_tok.value == "proved_by") {
-            std::string lType = getExpressionType((*bin)->left_node);
+            auto* typeNode = std::get_if<TypeValueNode>(&(*bin)->left_node);
+            if (!typeNode) {
+                cg_error(get_pos(*bin), "no such type", "QC-AS03");
+                return nullptr;
+            }
+            std::string lType = typeNode->tok.value;
             std::string rType = getExpressionType((*bin)->right_node);
             if (!userTypes.count(lType) || userTypes[lType].kind != UserTypeKind::Concept) {
                 cg_error(get_pos((*bin)->left_node), "No such concept `" + lType + "`", "QC-C018");
                 if (!userTypes.count(lType)) addTypeNotes(lType, get_pos((*bin)->left_node), UserTypeKind::Concept);
                 return nullptr;
             }
-            return builder->getInt1(std::ranges::any_of(userTypes[lType].provees, [&](const ConceptProvee& provedConcept) {
-                return resolveTypeName(provedConcept.conceptName.value, false) == resolveTypeName(lType, false);
-            }));
+            return builder->getInt1(validateConceptForType(lType, rType, {}, {}));
         }
     }
     if (op == TokenType::AS) {
@@ -1810,7 +1913,7 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             llvm::Type* type = llvmTypeFor(getExpressionType((*bin)->left_node));
             if (type) L = builder->CreateLoad(type, L);
         }
-        L = toTruthiness(L, get_pos((*bin)->left_node));
+        L = toTruthiness(L);
         if (L) {
             llvm::BasicBlock* lhsBB = builder->GetInsertBlock();
             llvm::BasicBlock* rhsBB = llvm::BasicBlock::Create(context, op == TokenType::AND ? "and.rhs" : "or.rhs", currentFunction);
@@ -1827,7 +1930,7 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                     llvm::Type* type = llvmTypeFor(getExpressionType((*bin)->right_node));
                     if (type) R = builder->CreateLoad(type, R);
                 }
-                R = toTruthiness(R, Position(Position::INVALID_FILE_ID, 0, 0, 0));
+                R = toTruthiness(R);
                 if (R) {
                     llvm::BasicBlock* rhsEndBB = builder->GetInsertBlock();
                     builder->CreateBr(endBB);
@@ -2551,16 +2654,16 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         }
     }
     case TokenType::AND:
-        L = toTruthiness(L, get_pos((*bin)->left_node));
-        R = toTruthiness(R, get_pos((*bin)->right_node));
+        L = toTruthiness(L);
+        R = toTruthiness(R);
         return builder->CreateAnd(L, R, "and");
     case TokenType::OR:
-        L = toTruthiness(L, get_pos((*bin)->left_node));
-        R = toTruthiness(R, get_pos((*bin)->right_node));
+        L = toTruthiness(L);
+        R = toTruthiness(R);
         return builder->CreateOr(L, R, "or");
     case TokenType::XOR:
-        L = toTruthiness(L, get_pos((*bin)->left_node));
-        R = toTruthiness(R, get_pos((*bin)->right_node));
+        L = toTruthiness(L);
+        R = toTruthiness(R);
         return builder->CreateXor(L, R, "xor");
     case TokenType::QAND:
         if (lty == builder->getIntNTy(2) && rty == builder->getIntNTy(2)) {
@@ -2803,7 +2906,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             } else if (llvm::GlobalVariable* constant = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
                 constant->setInitializer(llvm::ConstantAggregateZero::get(classTy));
             }
-            locals[fullName] = instance;
+            if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+                globals[fullName] = gv;
+            } else {
+                locals[fullName] = llvm::cast<llvm::AllocaInst>(instance);
+            }
             varTypes[fullName] = qcType;
             volatileVars[fullName] = isVolatile;
             return nullptr;
@@ -2911,7 +3018,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             std::string mangledName = buildMangledName(qcType, genericParams);
             decayArrayToClass(rhsVal, mangledName, len, instance);
             if (instance) {
-                locals[fullName] = instance;
+                if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+                    globals[fullName] = gv;
+                } else {
+                    locals[fullName] = llvm::cast<llvm::AllocaInst>(instance);
+                }
                 varTypes[fullName] = mangledName;
                 volatileVars[fullName] = isVolatile;
             } else {
@@ -2956,7 +3067,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 builder->CreateStore(rhs, instance, isVolatile);
             }
         }
-        locals[fullName] = instance;
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(instance);
+        }
         volatileVars[fullName] = isVolatile;
         varTypes[fullName] = buildMangledName(qcType, genericParams);
         return nullptr;
@@ -2996,7 +3111,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             } else {
                 builder->CreateStore(zeroVal, structAlloc, isVolatile);
             }
-            locals[fullName] = structAlloc;
+            if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(structAlloc)) {
+                globals[fullName] = gv;
+            } else {
+                locals[fullName] = llvm::cast<llvm::AllocaInst>(structAlloc);
+            }
             varTypes[fullName] = qcType;
             volatileVars[fullName] = isVolatile;
             return nullptr;
@@ -3027,7 +3146,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
         if (config.debug_symbols) insertDebugVar(structAlloc, debugVar, location);
 
         builder->CreateStore(rhs, structAlloc, isVolatile);
-        locals[fullName] = llvm::cast<llvm::AllocaInst>(structAlloc);
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(structAlloc)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(structAlloc);
+        }
         varTypes[fullName] = buildMangledName(qcType, genericParams);
         volatileVars[fullName] = isVolatile;
         return nullptr;
@@ -3044,7 +3167,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             } else {
                 builder->CreateStore(zeroVal, structAlloc, isVolatile);
             }
-            locals[fullName] = structAlloc;
+            if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(structAlloc)) {
+                globals[fullName] = gv;
+            } else {
+                locals[fullName] = llvm::cast<llvm::AllocaInst>(structAlloc);
+            }
             varTypes[fullName] = qcType;
             volatileVars[fullName] = isVolatile;
             return nullptr;
@@ -3075,7 +3202,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             }
             builder->CreateStore(rhs, structAlloc, isVolatile);
         }
-        locals[fullName] = llvm::cast<llvm::AllocaInst>(structAlloc);
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(structAlloc)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(structAlloc);
+        }
         varTypes[fullName] = qcType;
         volatileVars[fullName] = isVolatile;
         return nullptr;
@@ -3106,7 +3237,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             } else if (llvm::GlobalVariable* constant = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
                 constant->setInitializer(llvm::ConstantAggregateZero::get(classTy));
             }
-            locals[fullName] = instance;
+            if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+                globals[fullName] = gv;
+            } else {
+                locals[fullName] = llvm::cast<llvm::AllocaInst>(instance);
+            }
             varTypes[fullName] = qcType;
             volatileVars[fullName] = isVolatile;
             return nullptr;
@@ -3248,7 +3383,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 }
             }
         }
-        locals[fullName] = instance;
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(instance)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(instance);
+        }
         varTypes[fullName] = qcType;
         volatileVars[fullName] = isVolatile;
         return nullptr;
@@ -3281,7 +3420,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             };
             if (rhs->getType() == unionTy) {
                 if (!storeUnion(rhs)) return nullptr;
-                locals[fullName] = llvm::cast<llvm::AllocaInst>(unionAlloc);
+                if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(unionAlloc)) {
+                    globals[fullName] = gv;
+                } else {
+                    locals[fullName] = llvm::cast<llvm::AllocaInst>(unionAlloc);
+                }
                 volatileVars[fullName] = isVolatile;
                 varTypes[fullName] = qcType;
                 return nullptr;
@@ -3304,7 +3447,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
             unionVal = storeUnionPayload(rhs, unionVal, unionTy);
             if (!storeUnion(unionVal)) return nullptr;
         }
-        locals[fullName] = llvm::cast<llvm::AllocaInst>(unionAlloc);
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(unionAlloc)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(unionAlloc);
+        }
         varTypes[fullName] = fixMangling(resolveTypeName(saved_qc_type, false));
         volatileVars[fullName] = isVolatile;
         return nullptr;
@@ -3330,7 +3477,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 builder->CreateStore(rhs, uAlloc, isVolatile);
             }
         }
-        locals[fullName] = llvm::cast<llvm::AllocaInst>(uAlloc);
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(uAlloc)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(uAlloc);
+        }
         varTypes[fullName] = fixMangling(resolveTypeName(saved_qc_type, false));
         volatileVars[fullName] = isVolatile;
         return nullptr;
@@ -3356,8 +3507,11 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                 builder->CreateStore(rhs, enumAlloc, isVolatile);
             }
         }
-        if (!llvm::isa<llvm::AllocaInst>(enumAlloc)) return nullptr;
-        locals[fullName] = llvm::cast<llvm::AllocaInst>(enumAlloc);
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(enumAlloc)) {
+            globals[fullName] = gv;
+        } else {
+            locals[fullName] = llvm::cast<llvm::AllocaInst>(enumAlloc);
+        }
         varTypes[fullName] = fixMangling(resolveTypeName(saved_qc_type, false));
         volatileVars[fullName] = isVolatile;
         return nullptr;
@@ -3369,15 +3523,18 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
     }
     llvm::AllocaInst* alloc = nullptr;
     if ((*va)->type_tok.value == "function" || (*va)->type_tok.value.starts_with("fn(") || (*va)->type_tok.value.starts_with("fn (") ||
-        (*va)->type_tok.value == "auto" && std::holds_alternative<FuncDefNode*>((*va)->value_node)) {
+        ((*va)->type_tok.value == "auto" && std::holds_alternative<FuncDefNode*>((*va)->value_node))) {
         auto fnPtr = std::get<FuncDefNode*>((*va)->value_node);
         llvm::Function* f = emitFuncDef(*fnPtr);
         name = getCurrentNamespace().empty() ? name : getCurrentNamespace() + "::" + name;
         lambdaTypes[name] = f->getFunctionType();
         llvm::Type* funcPtrTy = llvm::PointerType::get(context, 0);
         alloc = createEntryAlloca(name, funcPtrTy);
-
-        locals[name] = alloc;
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(alloc)) {
+            globals[name] = gv;
+        } else {
+            locals[name] = llvm::cast<llvm::AllocaInst>(alloc);
+        }
         volatileVars[name] = isVolatile;
         builder->CreateStore(f, alloc, isVolatile);
         return nullptr;
@@ -4354,7 +4511,7 @@ llvm::Value* LLVMCompiler::emitUnaryOp(UnaryOpNode* const* unary) {
             }
         }
     }
-    if ((*unary)->op_tok.type == TokenType::NOT) { return builder->CreateNot(toTruthiness(operand, (*unary)->op_tok.pos), "not"); }
+    if ((*unary)->op_tok.type == TokenType::NOT) { return builder->CreateNot(toTruthiness(operand), "not"); }
     if ((*unary)->op_tok.type == TokenType::BITWISE_NOT) {
         llvm::Type* ty = operand->getType();
         if (ty->isFloatingPointTy() || ty->isPointerTy()) {
@@ -4493,30 +4650,7 @@ llvm::Value* LLVMCompiler::emitUnaryOp(UnaryOpNode* const* unary) {
                 return builder->CreateLoad(llvm::PointerType::get(context, 0), resultAlloc, "typeof_result");
             }
         }
-        std::string typeName = getExpressionType(argNode);
-        if (typeName != "unknown") return builder->CreateGlobalString(typeName);
-        if (argTy->isIntegerTy(32))
-            typeName = "int";
-        else if (argTy->isIntegerTy(4))
-            typeName = "nibble";
-        else if (argTy->isIntegerTy(64))
-            typeName = "addr_t";
-        if (argTy->isIntegerTy(16))
-            typeName = "short int";
-        else if (argTy->isFloatTy())
-            typeName = "float";
-        else if (argTy->isDoubleTy())
-            typeName = "double";
-        else if (argTy->isIntegerTy(8))
-            typeName = "char";
-        else if (argTy->isIntegerTy(1))
-            typeName = "bool";
-        else if (argTy->isIntegerTy(2))
-            typeName = "qbool";
-        else if (argTy->isPointerTy())
-            typeName = "pointer";
-        if (auto structTy = llvm::dyn_cast<llvm::StructType>(argTy)) typeName = structTy->getName().str();
-        return builder->CreateGlobalString(typeName);
+        return builder->CreateGlobalString(getExpressionType(argNode, false));
     }
     return nullptr;
 }
@@ -4872,7 +5006,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
                 llvm::Function* fn = specializedFunctions[funcName];
                 std::vector<llvm::Value*> argValues;
                 auto paramIt = funcDef->params.begin();
-                int paramIdx = 0;
+                size_t paramIdx = 0;
                 auto argIt = call.arg_nodes.begin();
                 while (paramIt != funcDef->params.end()) {
                     llvm::Value* argVal;
@@ -4972,7 +5106,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
             ClassMethodInfo* ctorInfo = findMethodInfo(resolvedName, ctorName, arg_types);
             if (!ctorName.empty()) {
                 std::vector<llvm::Value*> ctorArgs;
-                int i = 0;
+                size_t i = 0;
                 for (auto& argNode : call.arg_nodes) {
                     llvm::Value* arg = emitExpr(argNode);
                     if (!arg) return nullptr;
@@ -5024,1130 +5158,1191 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
             }
             return builder->CreateLoad(classTy, temp, resolvedName + "_inst");
         }
-        static const std::unordered_map<std::string, std::string> builtins = {{"`to_int", ""},
-                                                                              {"`to_float", ""},
-                                                                              {"`to_double", ""},
-                                                                              {"`to_char", ""},
-                                                                              {"`to_bool", ""},
-                                                                              {"`to_byte", ""},
-                                                                              {"`to_nibble", ""},
-                                                                              {"`to_addr_t", ""},
-                                                                              {"`to_qbool", ""},
-                                                                              {"`to_long_int", ""},
-                                                                              {"`to_short_int", ""},
-                                                                              {"`open", "qc_open"},
-                                                                              {"`close", "qc_close"},
-                                                                              {"`read", "qc_read"},
-                                                                              {"`typeof", ""},
-                                                                              {"`cast", ""},
-                                                                              {"`write", ""},
-                                                                              {"`malloc", "qc_malloc"},
-                                                                              {"`calloc", "qc_calloc"},
-                                                                              {"`free", "qc_free"},
-                                                                              {"`realloc", "qc_realloc"},
-                                                                              {"`mapped_ptr", ""},
-                                                                              {"`ternary", ""},
-                                                                              {"`to_address", ""},
-                                                                              {"`inline", ""},
-                                                                              {"`flush", "qc_flush"},
-                                                                              {"`next", ""},
-                                                                              {"`is_empty", ""},
-                                                                              {"`float_bits", ""},
-                                                                              {"`double_bits", ""},
-                                                                              {"`compile_error", ""},
-                                                                              {"`compile_warn", ""},
-                                                                              {"`compile_note", ""},
-                                                                              {"`atomic_load", ""},
-                                                                              {"`atomic_store", ""},
-                                                                              {"`atomic_exchange", ""},
-                                                                              {"`atomic_add", ""},
-                                                                              {"`atomic_sub", ""},
-                                                                              {"`atomic_and", ""},
-                                                                              {"`atomic_or", ""},
-                                                                              {"`atomic_xor", ""},
-                                                                              {"`atomic_nand", ""},
-                                                                              {"`atomic_min", ""},
-                                                                              {"`atomic_max", ""},
-                                                                              {"`atomic_umin", ""},
-                                                                              {"`atomic_umax", ""},
-                                                                              {"`atomic_cmpxchg", ""},
-                                                                              {"`atomic_fence", ""},
-                                                                              {"`lseek", "qc_lseek"},
-                                                                              {"`memset", ""},
-                                                                              {"`memmove", ""},
-                                                                              {"`memcpy", ""},
-                                                                              {"`panic", "__qc_panic"},
-                                                                              {"`has_field", ""},
-                                                                              {"`has_method", ""}};
-        auto it = builtins.find(funcName);
-
-        if (it != builtins.end()) {
-            std::string runtimeName = it->second;
-            if (funcName == "`memset") {
-                if (call.arg_nodes.size() != 3) {
-                    cg_error(get_pos(&call), "`memset expectes exactly 3 arguments", "QC-S172");
-                    return nullptr;
-                }
-                llvm::Value* dest_ptr = emitExpr(call.arg_nodes.front());
-                llvm::Value* size = emitExpr(call.arg_nodes.back());
-                llvm::Value* value = emitExpr(*std::next(call.arg_nodes.begin(), 1));
-                builder->CreateMemSetInline(dest_ptr, llvm::MaybeAlign(), value, size, false);
+        static const std::unordered_map<std::string, std::string> builtins = {
+            {"`open", "qc_open"}, {"`close", "qc_close"},     {"`read", "qc_read"},   {"`malloc", "qc_malloc"}, {"`calloc", "qc_calloc"},
+            {"`free", "qc_free"}, {"`realloc", "qc_realloc"}, {"`flush", "qc_flush"}, {"`lseek", "qc_lseek"},   {"`panic", "__qc_panic"}};
+        // BUILTINS START
+        if (funcName == "`memset") {
+            if (call.arg_nodes.size() != 3) {
+                cg_error(get_pos(&call), "`memset expectes exactly 3 arguments", "QC-S172");
                 return nullptr;
             }
-            if (funcName == "`memmove") {
-                if (call.arg_nodes.size() != 3) {
-                    cg_error(get_pos(&call), "`memmove expectes exactly 3 arguments", "QC-S172");
-                    return nullptr;
-                }
-                llvm::Value* dest_ptr = emitExpr(call.arg_nodes.front());
-                llvm::Value* size = emitExpr(call.arg_nodes.back());
-                llvm::Value* src_ptr = emitExpr(*std::next(call.arg_nodes.begin(), 1));
-                builder->CreateMemMove(dest_ptr, llvm::MaybeAlign(), src_ptr, llvm::MaybeAlign(), size, false);
+            llvm::Value* dest_ptr = emitExpr(call.arg_nodes.front());
+            llvm::Value* size = emitExpr(call.arg_nodes.back());
+            llvm::Value* value = emitExpr(*std::next(call.arg_nodes.begin(), 1));
+            builder->CreateMemSetInline(dest_ptr, llvm::MaybeAlign(), value, size, false);
+            return nullptr;
+        } else if (funcName == "`memmove") {
+            if (call.arg_nodes.size() != 3) {
+                cg_error(get_pos(&call), "`memmove expectes exactly 3 arguments", "QC-S172");
                 return nullptr;
             }
-            if (funcName == "`memcpy") {
-                if (call.arg_nodes.size() != 3) {
-                    cg_error(get_pos(&call), "`memcpy expectes exactly 3 arguments", "QC-S172");
-                    return nullptr;
-                }
-                llvm::Value* dest_ptr = emitExpr(call.arg_nodes.front());
-                llvm::Value* size = emitExpr(call.arg_nodes.back());
-                llvm::Value* src_ptr = emitExpr(*std::next(call.arg_nodes.begin(), 1));
-                if (!src_ptr || !dest_ptr || !size) return nullptr;
-                if (!src_ptr->getType()->isPointerTy() || !dest_ptr->getType()->isPointerTy()) {
-                    cg_error(get_pos(&call), "`memcpy argument one and two must be pointers", "QC-T051");
-                    return nullptr;
-                }
-                builder->CreateMemCpyInline(dest_ptr, llvm::MaybeAlign(), src_ptr, llvm::MaybeAlign(), size, false);
+            llvm::Value* dest_ptr = emitExpr(call.arg_nodes.front());
+            llvm::Value* size = emitExpr(call.arg_nodes.back());
+            llvm::Value* src_ptr = emitExpr(*std::next(call.arg_nodes.begin(), 1));
+            builder->CreateMemMove(dest_ptr, llvm::MaybeAlign(), src_ptr, llvm::MaybeAlign(), size, false);
+            return nullptr;
+        } else if (funcName == "`memcpy") {
+            if (call.arg_nodes.size() != 3) {
+                cg_error(get_pos(&call), "`memcpy expectes exactly 3 arguments", "QC-S172");
                 return nullptr;
             }
-            if (funcName == "`atomic_load") {
-                if (call.arg_nodes.size() != 1) {
-                    cg_error(get_pos(*callPtr), "`atomic_load expects exactly one argument", "QC-S172");
-                    return nullptr;
-                }
-                AnyNode& atomicNode = call.arg_nodes.front();
-                llvm::Value* addr = emitLValue(atomicNode);
-                if (!addr) return nullptr;
-                llvm::Type* valueType = llvmTypeFor(getExpressionType(atomicNode, false));
-                auto* load = builder->CreateLoad(valueType, addr);
-                load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
-                return load;
-            } else if (funcName == "`atomic_store") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_store expects (atomic_variable, value)", "QC-S173");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                AnyNode& atomicNode = *it++;
-                AnyNode& valueNode = *it;
-                llvm::Value* addr = emitLValue(atomicNode);
-                llvm::Value* value = emitExpr(valueNode);
-                if (!addr || !value) return nullptr;
-                auto* store = builder->CreateStore(value, addr);
-                store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+            llvm::Value* dest_ptr = emitExpr(call.arg_nodes.front());
+            llvm::Value* size = emitExpr(call.arg_nodes.back());
+            llvm::Value* src_ptr = emitExpr(*std::next(call.arg_nodes.begin(), 1));
+            if (!src_ptr || !dest_ptr || !size) return nullptr;
+            if (!src_ptr->getType()->isPointerTy() || !dest_ptr->getType()->isPointerTy()) {
+                cg_error(get_pos(&call), "`memcpy argument one and two must be pointers", "QC-T051");
                 return nullptr;
-            } else if (funcName == "`atomic_exchange") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_exchange expects (atomic_variable, value)", "QC-S174");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                AnyNode& atomicNode = *it++;
-                const AnyNode& valueNode = *it;
-                llvm::Value* addr = emitLValue(atomicNode);
-                llvm::Value* value = emitExpr(valueNode);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_add") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_add expects (atomic_variable, value)", "QC-S175");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Add, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_sub") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_sub expects (atomic_variable, value)", "QC-S176");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Sub, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_and") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_and expects (atomic_variable, value)", "QC-S177");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::And, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_or") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_or expects (atomic_variable, value)", "QC-S178");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Or, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_xor") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_xor expects (atomic_variable, value)", "QC-S179");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Xor, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_nand") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_nand expects (atomic_variable, value)", "QC-S180");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Nand, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_min") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_min expects (atomic_variable, value)", "QC-S181");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(is_unsigned_type(getExpressionType(*it, false)) ? llvm::AtomicRMWInst::UMin
-                                                                                                : llvm::AtomicRMWInst::Min,
-                                                addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_max") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_max expects (atomic_variable, value)", "QC-S182");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(is_unsigned_type(getExpressionType(*it, false)) ? llvm::AtomicRMWInst::UMax
-                                                                                                : llvm::AtomicRMWInst::Max,
-                                                addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_umin") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_umin expects (atomic_variable, value)", "QC-S183");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::UMin, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_umax") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(*callPtr), "`atomic_umax expects (atomic_variable, value)", "QC-S184");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* value = emitExpr(*it);
-                if (!addr || !value) return nullptr;
-                return builder->CreateAtomicRMW(llvm::AtomicRMWInst::UMax, addr, value, llvm::MaybeAlign(),
-                                                llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_cmpxchg") {
-                if (call.arg_nodes.size() != 3) {
-                    cg_error(get_pos(*callPtr),
-                             "`atomic_cmpxchg expects "
-                             "(atomic_variable, expected, desired)",
-                             "QC-S185");
-                    return nullptr;
-                }
-                auto it = call.arg_nodes.begin();
-                llvm::Value* addr = emitLValue(*it++);
-                llvm::Value* expected = emitExpr(*it++);
-                llvm::Value* desired = emitExpr(*it);
-                if (!addr || !expected || !desired) return nullptr;
-                return builder->CreateAtomicCmpXchg(addr, expected, desired, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent,
-                                                    llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`atomic_fence") {
-                if (!call.arg_nodes.empty()) {
-                    cg_error(get_pos(*callPtr), "`atomic_fence expects no arguments", "QC-S186");
-                    return nullptr;
-                }
-                return builder->CreateFence(llvm::AtomicOrdering::SequentiallyConsistent);
-            } else if (funcName == "`compile_error" && !call.arg_nodes.empty()) {
-                AnyNode node = call.arg_nodes.back();
-                StringNode* n = std::get_if<StringNode>(&node);
-                if (!n) {
-                    cg_error(get_pos(node), "`compile_error takes a comptime string", "QC-S187");
-                    return nullptr;
-                }
-                cg_error(get_pos(node), n->tok.value, "QC-S188");
+            }
+            builder->CreateMemCpyInline(dest_ptr, llvm::MaybeAlign(), src_ptr, llvm::MaybeAlign(), size, false);
+            return nullptr;
+        } else if (funcName == "`atomic_load") {
+            if (call.arg_nodes.size() != 1) {
+                cg_error(get_pos(*callPtr), "`atomic_load expects exactly one argument", "QC-S172");
                 return nullptr;
-            } else if (funcName == "`compile_warn" && !call.arg_nodes.empty()) {
-                AnyNode node = call.arg_nodes.back();
-                StringNode* n = std::get_if<StringNode>(&node);
-                if (!n) {
-                    cg_error(get_pos(node), "`compile_warn takes a comptime string", "QC-S189");
-                    return nullptr;
-                }
-                cg_warn(get_pos(node), n->tok.value, "QC-S188");
+            }
+            AnyNode& atomicNode = call.arg_nodes.front();
+            llvm::Value* addr = emitLValue(atomicNode);
+            if (!addr) return nullptr;
+            llvm::Type* valueType = llvmTypeFor(getExpressionType(atomicNode, false));
+            auto* load = builder->CreateLoad(valueType, addr);
+            load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+            return load;
+        } else if (funcName == "`atomic_store") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_store expects (atomic_variable, value)", "QC-S173");
                 return nullptr;
-            } else if (funcName == "`compile_note" && !call.arg_nodes.empty()) {
-                if (errors.empty()) cg_warn(get_pos(&call), "");
-                AnyNode node = call.arg_nodes.back();
-                StringNode* n = std::get_if<StringNode>(&node);
-                if (!n) {
-                    cg_error(get_pos(node), "`compile_note takes a comptime string", "QC-S190");
-                    return nullptr;
-                }
-                cg_note(get_pos(node), n->tok.value);
+            }
+            auto it = call.arg_nodes.begin();
+            AnyNode& atomicNode = *it++;
+            AnyNode& valueNode = *it;
+            llvm::Value* addr = emitLValue(atomicNode);
+            llvm::Value* value = emitExpr(valueNode);
+            if (!addr || !value) return nullptr;
+            auto* store = builder->CreateStore(value, addr);
+            store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+            return nullptr;
+        } else if (funcName == "`atomic_exchange") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_exchange expects (atomic_variable, value)", "QC-S174");
                 return nullptr;
-            } else if (funcName == "`float_bits" && !call.arg_nodes.empty()) {
-                llvm::Value* value = emitExpr(call.arg_nodes.front());
-                if (!value) return nullptr;
-                value = normalizeValue(value, call.arg_nodes.front());
-                if (!value->getType()->isIntegerTy(32)) {
-                    cg_error(get_pos(&call), "`float_bits argument one must be a 32 bit integer (`int` or `i32u_t`)", "QC-FLTB");
-                    return nullptr;
-                }
-                return builder->CreateBitCast(value, llvm::Type::getFloatTy(context));
-            } else if (funcName == "`double_bits" && !call.arg_nodes.empty()) {
-                llvm::Value* value = emitExpr(call.arg_nodes.front());
-                if (!value) return nullptr;
-                value = normalizeValue(value, call.arg_nodes.front());
-                if (!value->getType()->isIntegerTy(64)) {
-                    cg_error(
-                        get_pos(&call),
-                        "`double_bits argument one must be a 64 bit integer (`ai64u_t` and `ai64_t`, and `addr_t`/`long int` on 64 bit platforms)",
-                        "QC-DOUB");
-                    return nullptr;
-                }
-                return builder->CreateBitCast(value, llvm::Type::getDoubleTy(context));
-            } else if (funcName == "`typeof" && !call.arg_nodes.empty()) {
-                AnyNode& argNode = call.arg_nodes.back();
-                llvm::Value* arg = emitExpr(argNode);
-                if (!arg) return nullptr;
-                llvm::Type* argTy = arg->getType();
-                for (auto& [unionName, unionTy] : unionTypes) {
-                    if (argTy == unionTy) {
-                        llvm::Value* tag = builder->CreateExtractValue(arg, 0, "typeof_tag");
-                        auto type = userTypes.at(baseTypeName(unionName));
-                        auto& members = type.members;
-                        llvm::BasicBlock* endBB = llvm::BasicBlock::Create(context, "typeof_end", currentFunction);
-                        llvm::AllocaInst* resultAlloc = createEntryAlloca("typeof_result", llvm::PointerType::get(context, 0));
-                        llvm::SwitchInst* switchInst = builder->CreateSwitch(tag, endBB, members.size());
-                        for (size_t i = 0; i < members.size(); i++) {
-                            llvm::BasicBlock* caseBB = llvm::BasicBlock::Create(context, "typeof_case_" + std::to_string(i), currentFunction);
-                            builder->SetInsertPoint(caseBB);
-                            std::string baseType = members[i].type;
-                            llvm::Value* variantName = builder->CreateGlobalString(baseType);
-                            builder->CreateStore(variantName, resultAlloc);
-                            builder->CreateBr(endBB);
-                            switchInst->addCase(builder->getInt32(i), caseBB);
-                        }
-                        builder->SetInsertPoint(endBB);
-                        return builder->CreateLoad(llvm::PointerType::get(context, 0), resultAlloc, "typeof_result");
+            }
+            auto it = call.arg_nodes.begin();
+            AnyNode& atomicNode = *it++;
+            const AnyNode& valueNode = *it;
+            llvm::Value* addr = emitLValue(atomicNode);
+            llvm::Value* value = emitExpr(valueNode);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_add") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_add expects (atomic_variable, value)", "QC-S175");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Add, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_sub") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_sub expects (atomic_variable, value)", "QC-S176");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Sub, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_and") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_and expects (atomic_variable, value)", "QC-S177");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::And, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_or") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_or expects (atomic_variable, value)", "QC-S178");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Or, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_xor") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_xor expects (atomic_variable, value)", "QC-S179");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Xor, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_nand") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_nand expects (atomic_variable, value)", "QC-S180");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::Nand, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_min") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_min expects (atomic_variable, value)", "QC-S181");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(is_unsigned_type(getExpressionType(*it, false)) ? llvm::AtomicRMWInst::UMin : llvm::AtomicRMWInst::Min,
+                                            addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_max") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_max expects (atomic_variable, value)", "QC-S182");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(is_unsigned_type(getExpressionType(*it, false)) ? llvm::AtomicRMWInst::UMax : llvm::AtomicRMWInst::Max,
+                                            addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_umin") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_umin expects (atomic_variable, value)", "QC-S183");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::UMin, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_umax") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(*callPtr), "`atomic_umax expects (atomic_variable, value)", "QC-S184");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* value = emitExpr(*it);
+            if (!addr || !value) return nullptr;
+            return builder->CreateAtomicRMW(llvm::AtomicRMWInst::UMax, addr, value, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_cmpxchg") {
+            if (call.arg_nodes.size() != 3) {
+                cg_error(get_pos(*callPtr),
+                         "`atomic_cmpxchg expects "
+                         "(atomic_variable, expected, desired)",
+                         "QC-S185");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Value* addr = emitLValue(*it++);
+            llvm::Value* expected = emitExpr(*it++);
+            llvm::Value* desired = emitExpr(*it);
+            if (!addr || !expected || !desired) return nullptr;
+            return builder->CreateAtomicCmpXchg(addr, expected, desired, llvm::MaybeAlign(), llvm::AtomicOrdering::SequentiallyConsistent,
+                                                llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`atomic_fence") {
+            if (!call.arg_nodes.empty()) {
+                cg_error(get_pos(*callPtr), "`atomic_fence expects no arguments", "QC-S186");
+                return nullptr;
+            }
+            return builder->CreateFence(llvm::AtomicOrdering::SequentiallyConsistent);
+        } else if (funcName == "`compile_error" && !call.arg_nodes.empty()) {
+            AnyNode node = call.arg_nodes.back();
+            StringNode* n = std::get_if<StringNode>(&node);
+            if (!n) {
+                cg_error(get_pos(node), "`compile_error takes a comptime string", "QC-S187");
+                return nullptr;
+            }
+            cg_error(get_pos(node), n->tok.value, "QC-S188");
+            return nullptr;
+        } else if (funcName == "`compile_warn" && !call.arg_nodes.empty()) {
+            AnyNode node = call.arg_nodes.back();
+            StringNode* n = std::get_if<StringNode>(&node);
+            if (!n) {
+                cg_error(get_pos(node), "`compile_warn takes a comptime string", "QC-S189");
+                return nullptr;
+            }
+            cg_warn(get_pos(node), n->tok.value, "QC-S188");
+            return nullptr;
+        } else if (funcName == "`compile_note" && !call.arg_nodes.empty()) {
+            if (errors.empty()) cg_warn(get_pos(&call), "");
+            AnyNode node = call.arg_nodes.back();
+            StringNode* n = std::get_if<StringNode>(&node);
+            if (!n) {
+                cg_error(get_pos(node), "`compile_note takes a comptime string", "QC-S190");
+                return nullptr;
+            }
+            cg_note(get_pos(node), n->tok.value);
+            return nullptr;
+        } else if (funcName == "`float_bits" && !call.arg_nodes.empty()) {
+            llvm::Value* value = emitExpr(call.arg_nodes.front());
+            if (!value) return nullptr;
+            value = normalizeValue(value, call.arg_nodes.front());
+            if (!value->getType()->isIntegerTy(32)) {
+                cg_error(get_pos(&call), "`float_bits argument one must be a 32 bit integer (`int` or `i32u_t`)", "QC-FLTB");
+                return nullptr;
+            }
+            return builder->CreateBitCast(value, llvm::Type::getFloatTy(context));
+        } else if (funcName == "`double_bits" && !call.arg_nodes.empty()) {
+            llvm::Value* value = emitExpr(call.arg_nodes.front());
+            if (!value) return nullptr;
+            value = normalizeValue(value, call.arg_nodes.front());
+            if (!value->getType()->isIntegerTy(64)) {
+                cg_error(get_pos(&call),
+                         "`double_bits argument one must be a 64 bit integer (`ai64u_t` and `ai64_t`, and `addr_t`/`long int` on 64 bit "
+                         "platforms)",
+                         "QC-DOUB");
+                return nullptr;
+            }
+            return builder->CreateBitCast(value, llvm::Type::getDoubleTy(context));
+        } else if (funcName == "`typeof" && !call.arg_nodes.empty()) {
+            AnyNode& argNode = call.arg_nodes.back();
+            llvm::Value* arg = emitExpr(argNode);
+            if (!arg) return nullptr;
+            llvm::Type* argTy = arg->getType();
+            for (auto& [unionName, unionTy] : unionTypes) {
+                if (argTy == unionTy) {
+                    llvm::Value* tag = builder->CreateExtractValue(arg, 0, "typeof_tag");
+                    auto type = userTypes.at(baseTypeName(unionName));
+                    auto& members = type.members;
+                    llvm::BasicBlock* endBB = llvm::BasicBlock::Create(context, "typeof_end", currentFunction);
+                    llvm::AllocaInst* resultAlloc = createEntryAlloca("typeof_result", llvm::PointerType::get(context, 0));
+                    llvm::SwitchInst* switchInst = builder->CreateSwitch(tag, endBB, members.size());
+                    for (size_t i = 0; i < members.size(); i++) {
+                        llvm::BasicBlock* caseBB = llvm::BasicBlock::Create(context, "typeof_case_" + std::to_string(i), currentFunction);
+                        builder->SetInsertPoint(caseBB);
+                        std::string baseType = members[i].type;
+                        llvm::Value* variantName = builder->CreateGlobalString(baseType);
+                        builder->CreateStore(variantName, resultAlloc);
+                        builder->CreateBr(endBB);
+                        switchInst->addCase(builder->getInt32(i), caseBB);
                     }
+                    builder->SetInsertPoint(endBB);
+                    return builder->CreateLoad(llvm::PointerType::get(context, 0), resultAlloc, "typeof_result");
                 }
-                std::string typeName = getExpressionType(argNode);
-                if (typeName != "unknown") return builder->CreateGlobalString(typeName);
-                if (argTy->isIntegerTy(32))
-                    typeName = "int";
-                else if (argTy->isIntegerTy(4))
-                    typeName = "nibble";
-                else if (argTy->isIntegerTy(64))
-                    typeName = "addr_t";
-                if (argTy->isIntegerTy(16))
-                    typeName = "short int";
-                else if (argTy->isFloatTy())
-                    typeName = "float";
-                else if (argTy->isDoubleTy())
-                    typeName = "double";
-                else if (argTy->isIntegerTy(8))
-                    typeName = "char";
-                else if (argTy->isIntegerTy(1))
-                    typeName = "bool";
-                else if (argTy->isIntegerTy(2))
-                    typeName = "qbool";
-                else if (argTy->isPointerTy())
-                    typeName = "pointer";
-                if (auto structTy = llvm::dyn_cast<llvm::StructType>(argTy)) typeName = structTy->getName().str();
-                return builder->CreateGlobalString(typeName);
-            } else if (funcName == "`is_unsigned" && call.arg_nodes.size() == 1) {
-                return builder->getInt1(is_unsigned_type(getExpressionType(call.arg_nodes.back(), false)));
-            } else if (funcName == "`cast" && call.arg_nodes.size() >= 2) {
-                llvm::Value* value = emitExpr(call.arg_nodes.front());
-                if (!value) return nullptr;
-                value = normalizeValue(value, call.arg_nodes.front());
-                auto* typeNode = std::get_if<TypeValueNode>(&call.arg_nodes.back());
-                if (!typeNode) return nullptr;
-                llvm::Type* dstTy = llvmTypeFor(typeNode->tok.value);
-                if (!dstTy) return nullptr;
-                llvm::Type* srcTy = value->getType();
-                if (srcTy == dstTy) return value;
-                bool srcSigned = is_unsigned_type(getExpressionType(call.arg_nodes.front()));
-                bool dstSigned = is_unsigned_type(typeNode->tok.value);
-                if (srcTy->isIntegerTy() && dstTy->isIntegerTy()) {
-                    unsigned srcBits = srcTy->getIntegerBitWidth();
-                    unsigned dstBits = dstTy->getIntegerBitWidth();
-                    if (dstBits > srcBits) return srcSigned ? builder->CreateSExt(value, dstTy) : builder->CreateZExt(value, dstTy);
-                    if (dstBits < srcBits) return builder->CreateTrunc(value, dstTy);
-                    return value;
+            }
+            return builder->CreateGlobalString(getExpressionType(argNode, false));
+        } else if (funcName == "`is_unsigned" && call.arg_nodes.size() == 1) {
+            return builder->getInt1(is_unsigned_type(getExpressionType(call.arg_nodes.back(), false)));
+        } else if (funcName == "`cast" && call.arg_nodes.size() >= 2) {
+            llvm::Value* value = emitExpr(call.arg_nodes.front());
+            if (!value) return nullptr;
+            value = normalizeValue(value, call.arg_nodes.front());
+            auto* typeNode = std::get_if<TypeValueNode>(&call.arg_nodes.back());
+            if (!typeNode) return nullptr;
+            llvm::Type* dstTy = llvmTypeFor(typeNode->tok.value);
+            if (!dstTy) return nullptr;
+            llvm::Type* srcTy = value->getType();
+            if (srcTy == dstTy) return value;
+            bool srcSigned = is_unsigned_type(getExpressionType(call.arg_nodes.front()));
+            bool dstSigned = is_unsigned_type(typeNode->tok.value);
+            if (srcTy->isIntegerTy() && dstTy->isIntegerTy()) {
+                unsigned srcBits = srcTy->getIntegerBitWidth();
+                unsigned dstBits = dstTy->getIntegerBitWidth();
+                if (dstBits > srcBits) return srcSigned ? builder->CreateSExt(value, dstTy) : builder->CreateZExt(value, dstTy);
+                if (dstBits < srcBits) return builder->CreateTrunc(value, dstTy);
+                return value;
+            }
+            if (srcTy->isIntegerTy() && dstTy->isFloatingPointTy())
+                return srcSigned ? builder->CreateSIToFP(value, dstTy) : builder->CreateUIToFP(value, dstTy);
+            if (srcTy->isFloatingPointTy() && dstTy->isIntegerTy())
+                return dstSigned ? builder->CreateFPToSI(value, dstTy) : builder->CreateFPToUI(value, dstTy);
+            if (srcTy->isFloatingPointTy() && dstTy->isFloatingPointTy())
+                return dstTy->getPrimitiveSizeInBits() > srcTy->getPrimitiveSizeInBits() ? builder->CreateFPExt(value, dstTy)
+                                                                                         : builder->CreateFPTrunc(value, dstTy);
+            if (srcTy->isPointerTy() && dstTy->isPointerTy()) return builder->CreateBitCast(value, dstTy);
+            if (srcTy->isPointerTy() && dstTy->isIntegerTy()) return builder->CreatePtrToInt(value, dstTy);
+            if (srcTy->isIntegerTy() && dstTy->isPointerTy()) return builder->CreateIntToPtr(value, dstTy);
+            std::string unionName;
+            if (isUnionType(srcTy, &unionName)) {
+                if (unionContainsType(dstTy, unionName) == -1) {
+                    cg_error(get_pos(&call), "cannot cast union " + unionName + " to type " + typeNode->tok.value + ": no such case", "QC-AS02");
+                    return nullptr;
                 }
-                if (srcTy->isIntegerTy() && dstTy->isFloatingPointTy())
-                    return srcSigned ? builder->CreateSIToFP(value, dstTy) : builder->CreateUIToFP(value, dstTy);
-                if (srcTy->isFloatingPointTy() && dstTy->isIntegerTy())
-                    return dstSigned ? builder->CreateFPToSI(value, dstTy) : builder->CreateFPToUI(value, dstTy);
-                if (srcTy->isFloatingPointTy() && dstTy->isFloatingPointTy())
-                    return dstTy->getPrimitiveSizeInBits() > srcTy->getPrimitiveSizeInBits() ? builder->CreateFPExt(value, dstTy)
-                                                                                             : builder->CreateFPTrunc(value, dstTy);
-                if (srcTy->isPointerTy() && dstTy->isPointerTy()) return builder->CreateBitCast(value, dstTy);
-                if (srcTy->isPointerTy() && dstTy->isIntegerTy()) return builder->CreatePtrToInt(value, dstTy);
-                if (srcTy->isIntegerTy() && dstTy->isPointerTy()) return builder->CreateIntToPtr(value, dstTy);
-                std::string unionName;
-                if (isUnionType(srcTy, &unionName)) {
-                    if (unionContainsType(dstTy, unionName) == -1) {
-                        cg_error(get_pos(&call), "cannot cast union " + unionName + " to type " + typeNode->tok.value + ": no such case", "QC-AS02");
+                return extractArrayAsValue(builder->CreateExtractValue(value, 1), dstTy);
+            }
+            cg_error(get_pos(&call), "cannot cast between these types", "QC-AS03");
+            return nullptr;
+        } else if (funcName == "`to_long_int" && !call.arg_nodes.empty()) {
+            AnyNode& argNode = call.arg_nodes.front();
+            llvm::Value* arg = emitExpr(argNode);
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "long int", get_pos(*callPtr));
+        } else if (funcName == "`to_short_int" && !call.arg_nodes.empty()) {
+            AnyNode& argNode = call.arg_nodes.front();
+            llvm::Value* arg = emitExpr(argNode);
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "short int", get_pos(*callPtr));
+        } else if (funcName == "`to_qbool" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "qbool", get_pos(*callPtr));
+        } else if (funcName == "`to_int" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "int", get_pos(*callPtr));
+        }
+
+        else if (funcName == "`to_float" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "float", get_pos(*callPtr));
+        }
+
+        else if (funcName == "`to_double" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "double", get_pos(*callPtr));
+        }
+
+        else if (funcName == "`to_bool" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "bool", get_pos(*callPtr));
+        }
+
+        else if (funcName == "`to_char" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "char", get_pos(*callPtr));
+        } else if (funcName == "`to_addr_t" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "addr_t", get_pos(*callPtr));
+        } else if (funcName == "`to_byte" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "byte", get_pos(*callPtr));
+        } else if (funcName == "`to_nibble" && !call.arg_nodes.empty()) {
+            llvm::Value* arg = emitExpr(call.arg_nodes.front());
+            if (!arg) return nullptr;
+            return emitBuiltinConversion(arg, "nibble", get_pos(*callPtr));
+        } else if (funcName == "`mapped_ptr" && !call.arg_nodes.empty()) {
+            llvm::Value* val = emitExpr(call.arg_nodes.front());
+            if (!val || !(val->getType()->isIntegerTy())) {
+                cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a integer: " + funcName, "QC-S212");
+                return nullptr;
+            }
+            if (!(val->getType()->isIntegerTy(getPtrSize()))) {
+                cg_error((*varAccess)->var_name_tok.pos,
+                         "arg 1 must be a integer the size of a pointer (" + std::to_string(getPtrSize()) + ") (addr_t or " +
+                             (getPtrSize() == 32 ? "int" : "long int") + ", got a " + std::to_string(val->getType()->getIntegerBitWidth()) +
+                             " bit integer (" +
+                             ((val->getType()->getIntegerBitWidth() == 32)
+                                  ? "int"
+                                  : ((val->getType()->getIntegerBitWidth() == 64) ? "long int" : "short int")) +
+                             ": " + funcName,
+                         "QC-S213");
+                return nullptr;
+            }
+            return builder->CreateIntToPtr(val, builder->getPtrTy());
+        } else if (funcName == "`to_address" && !call.arg_nodes.empty()) {
+            llvm::Value* val = emitExpr(call.arg_nodes.front());
+            if (!val || !(val->getType()->isPointerTy())) {
+                cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a pointer: " + funcName, "QC-S214");
+                return nullptr;
+            }
+            return builder->CreatePtrToInt(val, builder->getIntNTy(getPtrSize()), "addr");
+        } else if (funcName == "`ternary" && !call.arg_nodes.empty()) {
+            if (call.arg_nodes.size() != 3) {
+                cg_error((*varAccess)->var_name_tok.pos, "must have exactly 3 args: " + funcName, "QC-S215");
+                return nullptr;
+            }
+            auto condIt = call.arg_nodes.begin();
+            auto trIt = std::next(condIt);
+            auto flIt = std::next(trIt);
+            llvm::Value* cond = emitExpr(*condIt);
+            if (!cond) return nullptr;
+            cond = toTruthiness(cond);
+            if (!cond) return nullptr;
+            if (!cond->getType()->isIntegerTy(1)) {
+                cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a boolean: " + funcName, "QC-S216");
+                return nullptr;
+            }
+            llvm::Function* fn = builder->GetInsertBlock()->getParent();
+            llvm::BasicBlock* thenBB = llvm::BasicBlock::Create(context, "ternary.true", fn);
+            llvm::BasicBlock* elseBB = llvm::BasicBlock::Create(context, "ternary.false");
+            llvm::BasicBlock* mergeBB = llvm::BasicBlock::Create(context, "ternary.end");
+            builder->CreateCondBr(cond, thenBB, elseBB);
+            builder->SetInsertPoint(thenBB);
+            llvm::Value* is_tr = emitExpr(*trIt);
+            if (!is_tr) return nullptr;
+            llvm::BasicBlock* thenEndBB = builder->GetInsertBlock();
+            fn->insert(fn->end(), elseBB);
+            builder->SetInsertPoint(elseBB);
+            llvm::Value* is_fl = emitExpr(*flIt);
+            if (!is_fl) return nullptr;
+            llvm::BasicBlock* elseEndBB = builder->GetInsertBlock();
+            llvm::Type* trTy = is_tr->getType();
+            llvm::Type* flTy = is_fl->getType();
+            if (trTy != flTy) {
+                is_fl = castValue(is_fl, trTy, getExpressionType(*trIt), getExpressionType(*flIt), get_pos(&call));
+                if (!is_fl) {
+                    cg_error((*varAccess)->var_name_tok.pos, "arg 2 and 3 must have compatible types: " + funcName, "QC-T046");
+                    return nullptr;
+                }
+            }
+            builder->SetInsertPoint(thenEndBB);
+            builder->CreateBr(mergeBB);
+            builder->SetInsertPoint(elseEndBB);
+            builder->CreateBr(mergeBB);
+            fn->insert(fn->end(), mergeBB);
+            builder->SetInsertPoint(mergeBB);
+            if (is_tr->getType()->isVoidTy()) { return nullptr; }
+            llvm::PHINode* phi = builder->CreatePHI(is_tr->getType(), 2, "ternary_val");
+            phi->addIncoming(is_tr, thenEndBB);
+            phi->addIncoming(is_fl, elseEndBB);
+            return phi;
+        } else if (funcName == "`inline" && !call.arg_nodes.empty()) {
+            StringNode* data = std::get_if<StringNode>(&call.arg_nodes.front());
+            if (data == nullptr) {
+                cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a compile-time string: " + funcName, "QC-S217");
+                return nullptr;
+            }
+            std::string asm_text = data->tok.value;
+            std::vector<AsmOp> output_ops;
+            std::vector<AsmOp> input_ops;
+            std::vector<std::string> clobbers;
+            /*
+            struct AsmOp {
+    bool isOutput;
+    int index;
+    char kind;
+    };  */
+            bool isATT = false;
+            std::string finalized = "";
+            for (size_t i = 0; i < asm_text.length(); i++) {
+                char c = asm_text[i];
+                if (i == 0 && c == ';') {
+                    if (!(i + 2 >= asm_text.size())) { isATT = asm_text[i + 1] == 'A' && asm_text[i + 2] == 'T' && asm_text[i + 3] == 'T'; }
+                }
+                if (c != '$') {
+                    finalized += c;
+                    continue;
+                } else {
+                    if (asm_text.length() <= i + 1) {
+                        cg_error((*varAccess)->var_name_tok.pos, "invalid operand placeholder: " + funcName, "QC-S218");
                         return nullptr;
                     }
-                    return extractArrayAsValue(builder->CreateExtractValue(value, 1), dstTy);
+                    finalized += c;
+                    i++;
+                    AsmOp op;
+                    op.isOutput = false;
+                    op.isRW = false;
+                    try {
+                        if (i >= asm_text.size() || !std::isdigit(asm_text[i])) {
+                            cg_error((*varAccess)->var_name_tok.pos, "expected number after $: " + funcName, "QC-S219");
+                            return nullptr;
+                        }
+                        int index = 0;
+                        while (i < asm_text.size() && std::isdigit(asm_text[i])) {
+                            finalized += asm_text[i];
+                            index = index * 10 + (asm_text[i] - '0');
+                            i++;
+                        }
+                        op.index = index;
+                    } catch (...) {
+                        cg_error((*varAccess)->var_name_tok.pos, "invalid operand index: " + funcName, "QC-S220");
+                        return nullptr;
+                    }
+                    if (asm_text.length() <= i + 1) {
+                        cg_error((*varAccess)->var_name_tok.pos, "invalid operand placeholder: " + funcName, "QC-S218");
+                        return nullptr;
+                    }
+                    if (i < asm_text.size() && asm_text[i] == '=') {
+                        op.isOutput = true;
+                        i++;
+                    } else if (i < asm_text.size() && asm_text[i] == '+') {
+                        op.isRW = true;
+                        i++;
+                    }
+                    if (i >= asm_text.size()) {
+                        cg_error((*varAccess)->var_name_tok.pos,
+                                 "expected operand kind after asm "
+                                 "operand index: " +
+                                     funcName,
+                                 "QC-S221");
+                        return nullptr;
+                    }
+                    char kind = asm_text[i];
+                    if (kind != 'r' && kind != 'm' && kind != 'i' && kind != 'g') {
+                        cg_error((*varAccess)->var_name_tok.pos, "invalid asm operand kind: " + funcName, "QC-S222");
+                        return nullptr;
+                    }
+                    op.kind = kind;
+                    if (op.isOutput || op.isRW) {
+                        output_ops.push_back(op);
+                    } else {
+                        input_ops.push_back(op);
+                    }
                 }
-                cg_error(get_pos(&call), "cannot cast between these types", "QC-AS03");
+            }
+            StringNode* clobber_string_node = std::get_if<StringNode>(&call.arg_nodes.back());
+            if (clobber_string_node == nullptr) {
+                cg_error((*varAccess)->var_name_tok.pos, "final arg must be a compile-time string: " + funcName, "QC-S223");
                 return nullptr;
-            } else if (funcName == "`write" && !call.arg_nodes.empty()) {
+            }
+            std::string clobber_string = clobber_string_node->tok.value;
+            size_t i = 0;
+            while (i < clobber_string.size()) {
+                if (clobber_string[i] != '~') {
+                    i++;
+                    continue;
+                }
+                i++;
+                while (i < clobber_string.size() && isspace(clobber_string[i])) i++;
+                if (i >= clobber_string.size() || clobber_string[i] != '{') {
+                    cg_error((*varAccess)->var_name_tok.pos, "invalid clobber syntax: expected '{'", "QC-S224");
+                    return nullptr;
+                }
+                i++;
+                while (i < clobber_string.size()) {
+                    while (i < clobber_string.size() && isspace(clobber_string[i])) { i++; }
+                    std::string reg;
+                    while (i < clobber_string.size() && clobber_string[i] != ',' && clobber_string[i] != '}') {
+                        if (!isspace(clobber_string[i])) reg += clobber_string[i];
+                        i++;
+                    }
+                    if (!reg.empty()) {
+                        if (reg == "rsp" || reg == "esp" || reg == "rbp" || reg == "ebp") {
+                            warn("asm-clobber-stack-pointer", (*varAccess)->var_name_tok.pos,
+                                 reg + " is the stack pointer and cannot be clobbered because the compiler "
+                                       "relies on it to track local variables and manage function calls and "
+                                       "returns; modifying it may corrupt the stack and cause undefined behavior",
+                                 "QC-W007");
+                            return nullptr;
+                        }
+                        clobbers.push_back("~{" + reg + "}");
+                    }
+                    while (i < clobber_string.size() && isspace(clobber_string[i])) { i++; }
+                    if (i < clobber_string.size() && clobber_string[i] == ',') {
+                        i++;
+                        continue;
+                    }
+                    if (i < clobber_string.size() && clobber_string[i] == '}') {
+                        i++;
+                        break;
+                    }
+                    cg_error((*varAccess)->var_name_tok.pos, "invalid clobber syntax: expected ',' or '}'", "QC-S226");
+                    return nullptr;
+                }
+            }
+            std::unordered_set<int> output_indices;
+            std::unordered_set<int> input_indices;
+            for (const auto& op : output_ops) output_indices.insert(op.index);
+            for (const auto& op : input_ops) input_indices.insert(op.index);
+
+            for (int idx : input_indices) {
+                if (output_indices.contains(idx)) {
+                    cg_error((*varAccess)->var_name_tok.pos, "asm operand " + std::to_string(idx) + " used as both input and output", "QC-S227");
+                    return nullptr;
+                }
+            }
+
+            int output_count = (int)output_indices.size();
+            for (int i = 0; i < output_count; i++) {
+                if (!output_indices.contains(i)) {
+                    cg_error((*varAccess)->var_name_tok.pos,
+                             "output operands must be contiguous "
+                             "starting at index 0",
+                             "QC-S228");
+                    return nullptr;
+                }
+            }
+
+            for (int idx : input_indices) {
+                if (idx < output_count) {
+                    cg_error((*varAccess)->var_name_tok.pos, "input operands must come after all outputs", "QC-S229");
+                    return nullptr;
+                }
+            }
+            std::map<int, AsmOp> unique_outputs;
+            std::map<int, AsmOp> unique_inputs;
+            for (const auto& op : output_ops) {
+                if (!unique_outputs.contains(op.index)) { unique_outputs[op.index] = op; }
+            }
+            for (const auto& op : input_ops) {
+                if (!unique_inputs.contains(op.index)) { unique_inputs[op.index] = op; }
+            }
+            std::vector<llvm::Type*> input_types;
+            std::vector<llvm::Value*> input_values;
+            std::vector<llvm::Value*> output_ptrs;
+            std::vector<llvm::Type*> output_types;
+            for (auto& [idx, op] : unique_inputs) {
+                if ((size_t)idx + 1 >= call.arg_nodes.size() - 1) {
+                    cg_error((*varAccess)->var_name_tok.pos, "asm input index out of range", "QC-S230");
+                    return nullptr;
+                }
+                auto it = std::next(call.arg_nodes.begin(), idx + 1);
+                llvm::Value* val = (op.kind == 'm' ? emitLValue(*it) : emitExpr(*it));
+                if (!val) return nullptr;
+                input_values.push_back(val);
+                input_types.push_back(val->getType());
+            }
+            std::vector<std::pair<unsigned, llvm::Type*>> memory_element_types;
+            for (auto& [idx, op] : unique_outputs) {
+                auto it = std::next(call.arg_nodes.begin(), idx + 1);
+                llvm::Value* out_ptr = emitLValue(*it);
+                if (!out_ptr) return nullptr;
+                if (op.kind == 'm') {
+                    input_values.push_back(out_ptr);
+                    input_types.push_back(out_ptr->getType());
+                    memory_element_types.push_back({(unsigned)input_values.size() - 1, llvmTypeFor(getExpressionType(*it))});
+                }
+                if (op.kind == 'r') {
+                    auto type = getExpressionType(*it);
+                    output_types.push_back(llvmTypeFor(type));
+                    output_ptrs.push_back(out_ptr);
+                }
+            }
+            llvm::Type* return_ty = builder->getVoidTy();
+            if (output_types.size() == 1) {
+                return_ty = output_types[0];
+            } else if (output_types.size() > 1) {
+                return_ty = llvm::StructType::get(context, output_types);
+            }
+            llvm::FunctionType* fn_ty = llvm::FunctionType::get(return_ty, input_types, false);
+            std::string constraints;
+            bool first = true;
+            for (auto& [idx, op] : unique_outputs) {
+                if (!first) constraints += ",";
+                if (op.kind == 'm') {
+                    constraints += (op.isRW ? "+*m" : "=*m");
+                } else {
+                    constraints += (op.isRW ? "+" : "=");
+                    constraints += op.kind;
+                }
+                first = false;
+            }
+            for (auto& [idx, op] : unique_inputs) {
+                if (!first) constraints += ",";
+                constraints += op.kind;
+                first = false;
+            }
+            for (const auto& clobber : clobbers) {
+                if (!first) constraints += ",";
+                constraints += clobber;
+                first = false;
+            }
+            llvm::InlineAsm* asm_fn;
+            if (isATT) {
+                asm_fn = llvm::InlineAsm::get(fn_ty, finalized, constraints, true);
+            } else {
+                asm_fn = llvm::InlineAsm::get(fn_ty, finalized, constraints, true, false, llvm::InlineAsm::AD_Intel);
+            }
+            llvm::CallInst* asm_call = builder->CreateCall(fn_ty, asm_fn, input_values);
+            for (auto& [idx, ty] : memory_element_types) {
+                llvm::Attribute attr = llvm::Attribute::get(context, llvm::Attribute::ElementType, ty);
+                asm_call->addParamAttr(idx, attr);
+            }
+            llvm::Value* asm_result = asm_call;
+            if (output_types.empty()) { return nullptr; }
+            if (output_types.size() == 1) {
+                builder->CreateStore(asm_result, output_ptrs[0]);
+                return asm_result;
+            }
+            for (unsigned i = 0; i < output_types.size(); ++i) {
+                llvm::Value* value = builder->CreateExtractValue(asm_result, {i}, "asm_output");
+                builder->CreateStore(value, output_ptrs[i]);
+            }
+            return asm_result;
+        } else if (funcName == "`next" && !call.arg_nodes.empty()) {
+            if (auto acc = std::get_if<VarAccessNode*>(&call.arg_nodes.front())) {
+                std::string var_name = (*acc)->var_name_tok.value;
+                if (resolveVarType(var_name) != "...") {
+                    cg_error((*varAccess)->var_name_tok.pos, "argument one must be a variadic argument: " + funcName, "QC-S231");
+                    return nullptr;
+                }
+                StringNode* expectedType = std::get_if<StringNode>(&call.arg_nodes.back());
+                TypeValueNode* otherExpType = std::get_if<TypeValueNode>(&call.arg_nodes.back());
+                if (!expectedType && !otherExpType) {
+                    cg_error((*varAccess)->var_name_tok.pos, "argument two must be a string storing the type or the type. (" + funcName + ")",
+                             "QC-T047");
+                    return nullptr;
+                }
+                llvm::Value* ConvertedValue = nullptr;
+                llvm::Function* nextElem = module->getFunction("qc_variadic_next");
+                if (!nextElem) {
+                    llvm::FunctionType* nextElemFnTy = llvm::FunctionType::get(llvm::PointerType::get(context, 0),
+                                                                               {llvm::PointerType::get(context, 0)}, false);
+                    nextElem = llvm::Function::Create(nextElemFnTy, llvm::Function::InternalLinkage, "qc_variadic_next", module);
+                }
+                llvm::Value* VariableAddr = resolveVariable(var_name);
+                llvm::Value* RawSlot = builder->CreateCall(nextElem, builder->CreateLoad(builder->getPtrTy(), VariableAddr, "variad"), "variadc_arg");
+                llvm::Type* TargetType = llvmTypeFor(expectedType ? expectedType->tok.value : otherExpType->tok.value);
+                if (!TargetType) {
+                    cg_error((*varAccess)->var_name_tok.pos, "argument two must be a valid type", "QC-T048");
+                    return nullptr;
+                }
+                if (TargetType->isIntegerTy()) {
+                    ConvertedValue = builder->CreatePtrToInt(RawSlot, TargetType, "vararg_int");
+                } else if (TargetType->isPointerTy()) {
+                    ConvertedValue = builder->CreateBitCast(RawSlot, TargetType, "vararg_ptr");
+                } else if (TargetType->isFloatingPointTy()) {
+                    llvm::Type* Int64Ty = builder->getIntNTy(getPtrSize());
+                    llvm::Value* RawInt = builder->CreatePtrToInt(RawSlot, Int64Ty, "vararg_fp_bits");
+
+                    if (TargetType->isFloatTy()) {
+                        llvm::Value* Int32Trunc = builder->CreateTrunc(RawInt, builder->getInt32Ty());
+                        ConvertedValue = builder->CreateBitCast(Int32Trunc, TargetType, "vararg_float");
+                    } else {
+                        ConvertedValue = builder->CreateBitCast(RawInt, TargetType, "vararg_double");
+                    }
+                } else if (TargetType->isStructTy()) {
+                    ConvertedValue = builder->CreateLoad(TargetType, RawSlot, "vararg_struct");
+                }
+                return ConvertedValue;
+            } else {
+                cg_error((*varAccess)->var_name_tok.pos, "argument one must be a direct variadic argument: " + funcName, "QC-S232");
+            }
+            return nullptr;
+        } else if (funcName == "`is_empty" && !call.arg_nodes.empty()) {
+            if (auto acc = std::get_if<VarAccessNode*>(&call.arg_nodes.back())) {
+                std::string var_name = (*acc)->var_name_tok.value;
+                if (resolveVarType(var_name) != "...") {
+                    cg_error((*acc)->var_name_tok.pos, "argument must be a variadic argument: " + funcName, "QC-S233");
+                    return nullptr;
+                }
+                llvm::Function* isEmpty = module->getFunction("qc_variadic_is_empty");
+                if (!isEmpty) {
+                    llvm::FunctionType* isEmptyFnTy = llvm::FunctionType::get(llvm::PointerType::get(context, 0),
+                                                                              {llvm::PointerType::get(context, 0)}, false);
+                    isEmpty = llvm::Function::Create(isEmptyFnTy, llvm::Function::InternalLinkage, "qc_variadic_is_empty", module);
+                }
+                llvm::Value* VariableAddr = resolveVariable(var_name);
+                return builder->CreateCall(isEmpty, builder->CreateLoad(builder->getPtrTy(), VariableAddr, "variad"), "variadc_is_empty");
+            } else {
+                cg_error(get_pos(call.arg_nodes.back()), "argument must be a direct variadic argument: " + funcName, "QC-S234");
+            }
+            return nullptr;
+        } else if (funcName == "`panic") {
+            llvm::Value* msg = call.arg_nodes.empty() ? builder->CreateGlobalString("panic") : emitExpr(call.arg_nodes.back());
+            auto pos = get_pos(&call);
+            llvm::Value* file = builder->CreateGlobalString(SourceManager::instance().get_file_name(pos.file_id));
+            llvm::Value* line = builder->getInt32(pos.line);
+            llvm::FunctionCallee fn = module->getOrInsertFunction(
+                "__qc_panic",
+                llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy(), builder->getPtrTy(), builder->getInt32Ty()}, false));
+            auto* call = builder->CreateCall(fn, {msg, file, line});
+            call->setDoesNotReturn();
+            builder->CreateUnreachable();
+            return nullptr;
+        } else if (funcName == "`has_method") {
+            std::string typeName = "";
+            std::string fieldName = "";
+            if (TypeValueNode* t = std::get_if<TypeValueNode>(&(call.arg_nodes.front()))) { typeName = resolveTypeName(t->tok.value, false); }
+            if (StringNode* val = std::get_if<StringNode>(&(call.arg_nodes.back()))) { fieldName = val->tok.value; }
+            if (typeName.empty() || fieldName.empty()) {
+                cg_error(get_pos(&call), "has_method arg 1 is the type and arg 2 is the name", "QC-ITSC");
+                return nullptr;
+            }
+            auto it = userTypes.find(baseTypeName(typeName));
+            bool has = it != userTypes.end() && std::ranges::any_of(it->second.classMethods, [&fieldName](const ClassMethodInfo& method) -> bool {
+                           return fieldName == method.name_tok.value;
+                       });
+            return builder->getInt1(has);
+        } else if (funcName == "`has_field") {
+            std::string typeName = "";
+            std::string fieldName = "";
+            if (TypeValueNode* t = std::get_if<TypeValueNode>(&(call.arg_nodes.front()))) { typeName = resolveTypeName(t->tok.value, false); }
+            if (StringNode* val = std::get_if<StringNode>(&(call.arg_nodes.back()))) { fieldName = val->tok.value; }
+            if (typeName.empty() || fieldName.empty()) {
+                cg_error(get_pos(&call), "has_field arg 1 is the type and arg 2 is the name", "QC-ITSC");
+                return nullptr;
+            }
+            auto it = userTypes.find(baseTypeName(typeName));
+            bool has = it != userTypes.end() &&
+                       (std::ranges::any_of(it->second.fields, [&fieldName](const StructField& field) -> bool { return fieldName == field.name; }) ||
+                        std::ranges::any_of(it->second.classFields,
+                                            [&fieldName](const ClassField& field) -> bool { return fieldName == field.name; }));
+            return builder->getInt1(has);
+        } else if (funcName == "`bit_align_of" || funcName == "`align_of") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "align_of takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            llvm::Type* ty = resolveTypeOrExpr(call.arg_nodes.front());
+            if (!ty) return nullptr;
+            return llvm::ConstantInt::get(llvmTypeFor("addr_t"),
+                                          module->getDataLayout().getABITypeAlign(ty).value() * (funcName == "`bit_align_of" ? 8 : 1));
+        } else if (funcName == "`bit_offset_of" || funcName == "`offset_of") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "offset_of takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            std::string typeName = "";
+            std::string fieldName = "";
+            if (TypeValueNode* t = std::get_if<TypeValueNode>(&(call.arg_nodes.front()))) { typeName = resolveTypeName(t->tok.value, false); }
+            if (StringNode* val = std::get_if<StringNode>(&(call.arg_nodes.back()))) { fieldName = val->tok.value; }
+            if (typeName.empty() || fieldName.empty()) {
+                cg_error(get_pos(&call), "offset_of arg 1 is the type and arg 2 is the name", "QC-ITSC");
+                return nullptr;
+            }
+            llvm::StructType* ty = llvm::dyn_cast_or_null<llvm::StructType>(llvmTypeFor(typeName));
+            if (!ty) {
+                cg_error(call.getPos(), "unknown type `" + typeName + "`", "QC-T041");
+                return nullptr;
+            }
+            size_t idx = getFlattenedFieldIndex(typeName, fieldName);
+            if (idx < 0) {
+                cg_error(call.getPos(), "unknown field on type " + typeName + ": " + fieldName, "QC-T051");
+                return nullptr;
+            }
+            return llvm::ConstantInt::get(llvmTypeFor("addr_t"), module->getDataLayout().getStructLayout(ty)->getElementOffset(idx) *
+                                                                     (funcName == "`bit_offset_of" ? 8 : 1));
+        } else if (funcName == "`type_name") {
+            if (call.arg_nodes.size() != 1) {
+                cg_error(get_pos(&call), "type_name takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            std::string name;
+            if (TypeValueNode* t = std::get_if<TypeValueNode>(&call.arg_nodes.front())) {
+                name = resolveTypeName(t->tok.value, false);
+            } else {
+                cg_error(get_pos(&call), "type_name arg is a type", "QC-ITSC");
+                return nullptr;
+            }
+            return builder->CreateGlobalString(name, "type_name");
+        } else if (funcName == "`bit_cast") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "bit_cast takes two arguments: (TargetType, value).", "QC-ITSC");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            llvm::Type* dstTy = resolveTypeOrExpr(*it++);
+            llvm::Value* srcVal = emitExpr(*it);
+            if (!dstTy || !srcVal) return nullptr;
+            llvm::Type* srcTy = srcVal->getType();
+            auto& dl = module->getDataLayout();
+            if (dl.getTypeAllocSize(srcTy) != dl.getTypeAllocSize(dstTy)) {
+                cg_error(get_pos(&call), "bit_cast source and destination types must have identical byte sizes.", "QC-ITSC");
+                return nullptr;
+            }
+            if (srcTy->isFirstClassType() && dstTy->isFirstClassType() && !srcTy->isAggregateType() && !dstTy->isAggregateType()) {
+                return builder->CreateBitCast(srcVal, dstTy, "bitcast");
+            }
+            llvm::AllocaInst* tmp = builder->CreateAlloca(srcTy, nullptr, "bitcast.tmp");
+            builder->CreateStore(srcVal, tmp);
+            return builder->CreateLoad(dstTy, tmp, "bitcast.load");
+        } else if (funcName == "`field_parent_ptr") {
+            if (call.arg_nodes.size() != 3) {
+                cg_error(get_pos(&call), "field_parent_ptr takes three arguments: (ParentType, \"field\", field_ptr).", "QC-ITSC");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            TypeValueNode* t = std::get_if<TypeValueNode>(&(*it++));
+            StringNode* s = std::get_if<StringNode>(&(*it++));
+            llvm::Value* fieldPtr = emitExpr(*it);
+            if (!t || !s || !fieldPtr) {
+                cg_error(get_pos(&call), "field_parent_ptr expects (ParentType, \"field\", ptr).", "QC-ITSC");
+                return nullptr;
+            }
+            std::string parentName = resolveTypeName(t->tok.value, false);
+            llvm::StructType* parentStruct = llvm::dyn_cast_or_null<llvm::StructType>(resolveTypeOrExpr(*call.arg_nodes.begin()));
+            if (!parentStruct) {
+                cg_error(get_pos(&call), "field_parent_ptr target must be a struct/class.", "QC-ITSC");
+                return nullptr;
+            }
+            int idx = getFlattenedFieldIndex(parentName, s->tok.value);
+            if (idx < 0) {
+                cg_error(get_pos(&call), "unknown field on type " + parentName + ": " + s->tok.value, "QC-T051");
+                return nullptr;
+            }
+            uint64_t byteOffset = module->getDataLayout().getStructLayout(parentStruct)->getElementOffset(idx);
+            llvm::Value* negOffset = llvm::ConstantInt::get(llvmTypeFor("addr_t"), -static_cast<int64_t>(byteOffset), true);
+            return builder->CreateInBoundsGEP(builder->getInt8Ty(), fieldPtr, negOffset, "parent.ptr");
+        } else if (funcName == "`field") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "field takes two arguments: (target, \"field\").", "QC-ITSC");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            AnyNode targetNode = *it++;
+            StringNode* s = std::get_if<StringNode>(&(*it));
+            if (!s) {
+                cg_error(get_pos(&call), "second argument to `field must be a string literal.", "QC-ITSC");
+                return nullptr;
+            }
+            std::string fieldName = s->tok.value;
+            Token fieldTok(TokenType::IDENTIFIER, fieldName, s->tok.pos);
+            PropertyAccessNode* access = new PropertyAccessNode(targetNode, fieldTok);
+            llvm::Value* v = emitPropAcc(&access);
+            delete access->base;
+            delete access;
+            return v;
+        } else if (funcName == "`call") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "call takes two arguments: (fn, args_tuple).", "QC-ITSC");
+                return nullptr;
+            }
+            auto it = call.arg_nodes.begin();
+            TupleValueNode* tuple_node;
+            if (tuple_node = safe_get<TupleValueNode>(*++it); !tuple_node) {
+                cg_error(get_pos(&call), "second argument to `call must be a tuple.", "QC-ITSC");
+                return nullptr;
+            }
+            CallNode* tcall = new CallNode(*--it, std::list<AnyNode>(tuple_node->members.begin(), tuple_node->members.end()));
+            llvm::Value* v = emitCall(&tcall);
+            delete tcall;
+            return v;
+        } else if (funcName == "`tag_name") {
+            if (call.arg_nodes.size() != 1) {
+                cg_error(get_pos(&call), "tag_name takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            llvm::Value* val = emitExpr(call.arg_nodes.front());
+            if (!val) return nullptr;
+            std::string enum_name;
+            if (!isEnumType(val->getType(), &enum_name)) {
+                cg_error(get_pos(&call), "tag_name argument one must be of enum type", "QC-ITSC");
+                return nullptr;
+            }
+            llvm::Value* tagInt = builder->CreateExtractValue(val, 0, "tag.val");
+            auto enum_fields = enumIndexToMemberName.find(enum_name);
+            if (enum_fields == enumIndexToMemberName.end()) {
+                cg_error(get_pos(&call), "unknown enum: " + enum_name, "QC-ITSC");
+                return nullptr;
+            }
+            if (llvm::ConstantInt* constant = llvm::dyn_cast<llvm::ConstantInt>(tagInt)) {
+                auto member = enum_fields->second.find(std::to_string(
+                    is_unsigned_type(userTypes.at(baseTypeName(enum_name)).enumType) ? constant->getZExtValue() : constant->getSExtValue()));
+                if (member == enum_fields->second.end()) {
+                    cg_error(get_pos(&call), "unknown enum field", "QC-ITSC");
+                    return nullptr;
+                }
+                return builder->CreateGlobalString(member->second, "tag_name");
+            } else {
+                cg_error(get_pos(&call), "cannot extract enum tag int", "QC-ITSC");
+                return nullptr;
+            }
+        } else if (funcName == "`abs") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "abs takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Abs, call.arg_nodes);
+        } else if (funcName == "`sqrt") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "sqrt takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Sqrt, call.arg_nodes);
+        } else if (funcName == "`sin") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "sin takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Sin, call.arg_nodes);
+        } else if (funcName == "`cos") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "cos takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Cos, call.arg_nodes);
+        } else if (funcName == "`tan") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "tan takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Tan, call.arg_nodes);
+        } else if (funcName == "`exp") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "exp takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Exp, call.arg_nodes);
+        } else if (funcName == "`exp2") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "exp2 takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Exp2, call.arg_nodes);
+        } else if (funcName == "`log") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "log takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Log, call.arg_nodes);
+        } else if (funcName == "`log2") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "log2 takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Log2, call.arg_nodes);
+        } else if (funcName == "`log10") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "log10 takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Log10, call.arg_nodes);
+        } else if (funcName == "`floor") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "floor takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Floor, call.arg_nodes);
+        } else if (funcName == "`ceil") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "ceil takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Ceil, call.arg_nodes);
+        } else if (funcName == "`trunc") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "trunc takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Trunc, call.arg_nodes);
+        } else if (funcName == "`round") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "round takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Round, call.arg_nodes);
+        } else if (funcName == "`mul_add") {
+            if (call.arg_nodes.size() != 3) {
+                cg_error(get_pos(&call), "mul_add takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::MulAdd, call.arg_nodes);
+        } else if (funcName == "`min") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "min takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Min, call.arg_nodes);
+        } else if (funcName == "`max") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "max takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Max, call.arg_nodes);
+        } else if (funcName == "`mod") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "mod takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Mod, call.arg_nodes);
+        } else if (funcName == "`rem") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "rem takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Rem, call.arg_nodes);
+        } else if (funcName == "`div_exact") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "div_exact takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::DivExact, call.arg_nodes);
+        } else if (funcName == "`div_floor") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "div_floor takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::DivFloor, call.arg_nodes);
+        } else if (funcName == "`div_trunc") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "div_trunc takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::DivTrunc, call.arg_nodes);
+        } else if (funcName == "`clz") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "clz takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Clz, call.arg_nodes);
+        } else if (funcName == "`ctz") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "ctz takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::Ctz, call.arg_nodes);
+        } else if (funcName == "`pop_count") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "pop_count takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::PopCount, call.arg_nodes);
+        } else if (funcName == "`byte_swap") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "byte_swap takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::ByteSwap, call.arg_nodes);
+        } else if (funcName == "`bit_reverse") {
+            if (call.arg_nodes.empty()) {
+                cg_error(get_pos(&call), "bit_reverse takes one argument.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::BitReverse, call.arg_nodes);
+        } else if (funcName == "`shl_exact") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "shl_exact takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::ShlExact, call.arg_nodes);
+        } else if (funcName == "`shr_exact") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "shr_exact takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::ShrExact, call.arg_nodes);
+        } else if (funcName == "`add_with_overflow") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "add_with_overflow takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::AddWithOverflow, call.arg_nodes);
+        } else if (funcName == "`sub_with_overflow") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "sub_with_overflow takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::SubWithOverflow, call.arg_nodes);
+        } else if (funcName == "`mul_with_overflow") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "mul_with_overflow takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::MulWithOverflow, call.arg_nodes);
+        } else if (funcName == "`shl_with_overflow") {
+            if (call.arg_nodes.size() != 2) {
+                cg_error(get_pos(&call), "shl_with_overflow takes two arguments.", "QC-ITSC");
+                return nullptr;
+            }
+            return emitMathBuiltin(BuiltinOp::ShlWithOverflow, call.arg_nodes);
+        } else if (funcName == "`trap") {
+            builder->CreateIntrinsic(builder->getVoidTy(), llvm::Intrinsic::trap, {}, {});
+            builder->CreateUnreachable();
+            return nullptr;
+        } else if (funcName == "`debugtrap") {
+            builder->CreateIntrinsic(builder->getVoidTy(), llvm::Intrinsic::debugtrap, {}, {});
+            return nullptr;
+        }
+
+        // BUILTINS END
+        auto it = builtins.find(funcName);
+        if (it != builtins.end()) {
+            std::string runtimeName = it->second;
+            if (funcName == "`write" && !call.arg_nodes.empty()) {
                 if (call.arg_nodes.size() == 3)
                     runtimeName = "qc_write_sized";
                 else
                     runtimeName = "qc_write";
-            }
-            if (funcName == "`to_long_int" && !call.arg_nodes.empty()) {
-                AnyNode& argNode = call.arg_nodes.front();
-                llvm::Value* arg = emitExpr(argNode);
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "long int", get_pos(*callPtr));
-            }
-            if (funcName == "`to_short_int" && !call.arg_nodes.empty()) {
-                AnyNode& argNode = call.arg_nodes.front();
-                llvm::Value* arg = emitExpr(argNode);
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "short int", get_pos(*callPtr));
-            }
-            if (funcName == "`to_qbool" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "qbool", get_pos(*callPtr));
-            }
-            if (funcName == "`to_int" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "int", get_pos(*callPtr));
-            }
-
-            if (funcName == "`to_float" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "float", get_pos(*callPtr));
-            }
-
-            if (funcName == "`to_double" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "double", get_pos(*callPtr));
-            }
-
-            if (funcName == "`to_bool" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "bool", get_pos(*callPtr));
-            }
-
-            if (funcName == "`to_char" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "char", get_pos(*callPtr));
-            }
-            if (funcName == "`to_addr_t" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "addr_t", get_pos(*callPtr));
-            }
-            if (funcName == "`to_byte" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "byte", get_pos(*callPtr));
-            }
-            if (funcName == "`to_nibble" && !call.arg_nodes.empty()) {
-                llvm::Value* arg = emitExpr(call.arg_nodes.front());
-                if (!arg) return nullptr;
-                return emitBuiltinConversion(arg, "nibble", get_pos(*callPtr));
-            }
-            if (funcName == "`mapped_ptr" && !call.arg_nodes.empty()) {
-                llvm::Value* val = emitExpr(call.arg_nodes.front());
-                if (!val || !(val->getType()->isIntegerTy())) {
-                    cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a integer: " + funcName, "QC-S212");
-                    return nullptr;
-                }
-                if (!(val->getType()->isIntegerTy(getPtrSize()))) {
-                    cg_error((*varAccess)->var_name_tok.pos,
-                             "arg 1 must be a integer the size of a pointer (" + std::to_string(getPtrSize()) + ") (addr_t or " +
-                                 (getPtrSize() == 32 ? "int" : "long int") + ", got a " + std::to_string(val->getType()->getIntegerBitWidth()) +
-                                 " bit integer (" +
-                                 ((val->getType()->getIntegerBitWidth() == 32)
-                                      ? "int"
-                                      : ((val->getType()->getIntegerBitWidth() == 64) ? "long int" : "short int")) +
-                                 ": " + funcName,
-                             "QC-S213");
-                    return nullptr;
-                }
-                return builder->CreateIntToPtr(val, builder->getPtrTy());
-            }
-            if (funcName == "`to_address" && !call.arg_nodes.empty()) {
-                llvm::Value* val = emitExpr(call.arg_nodes.front());
-                if (!val || !(val->getType()->isPointerTy())) {
-                    cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a pointer: " + funcName, "QC-S214");
-                    return nullptr;
-                }
-                return builder->CreatePtrToInt(val, builder->getIntNTy(getPtrSize()), "addr");
-            }
-            if (funcName == "`ternary" && !call.arg_nodes.empty()) {
-                if (call.arg_nodes.size() != 3) {
-                    cg_error((*varAccess)->var_name_tok.pos, "must have exactly 3 args: " + funcName, "QC-S215");
-                    return nullptr;
-                }
-                auto condIt = call.arg_nodes.begin();
-                auto trIt = std::next(condIt);
-                auto flIt = std::next(trIt);
-                llvm::Value* cond = emitExpr(*condIt);
-                if (!cond) return nullptr;
-                cond = toTruthiness(cond, get_pos(*condIt));
-                if (!cond) return nullptr;
-                if (!cond->getType()->isIntegerTy(1)) {
-                    cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a boolean: " + funcName, "QC-S216");
-                    return nullptr;
-                }
-                llvm::Function* fn = builder->GetInsertBlock()->getParent();
-                llvm::BasicBlock* thenBB = llvm::BasicBlock::Create(context, "ternary.true", fn);
-                llvm::BasicBlock* elseBB = llvm::BasicBlock::Create(context, "ternary.false");
-                llvm::BasicBlock* mergeBB = llvm::BasicBlock::Create(context, "ternary.end");
-                builder->CreateCondBr(cond, thenBB, elseBB);
-                builder->SetInsertPoint(thenBB);
-                llvm::Value* is_tr = emitExpr(*trIt);
-                if (!is_tr) return nullptr;
-                llvm::BasicBlock* thenEndBB = builder->GetInsertBlock();
-                fn->insert(fn->end(), elseBB);
-                builder->SetInsertPoint(elseBB);
-                llvm::Value* is_fl = emitExpr(*flIt);
-                if (!is_fl) return nullptr;
-                llvm::BasicBlock* elseEndBB = builder->GetInsertBlock();
-                llvm::Type* trTy = is_tr->getType();
-                llvm::Type* flTy = is_fl->getType();
-                if (trTy != flTy) {
-                    is_fl = castValue(is_fl, trTy, getExpressionType(*trIt), getExpressionType(*flIt), get_pos(&call));
-                    if (!is_fl) {
-                        cg_error((*varAccess)->var_name_tok.pos, "arg 2 and 3 must have compatible types: " + funcName, "QC-T046");
-                        return nullptr;
-                    }
-                }
-                builder->SetInsertPoint(thenEndBB);
-                builder->CreateBr(mergeBB);
-                builder->SetInsertPoint(elseEndBB);
-                builder->CreateBr(mergeBB);
-                fn->insert(fn->end(), mergeBB);
-                builder->SetInsertPoint(mergeBB);
-                if (is_tr->getType()->isVoidTy()) { return nullptr; }
-                llvm::PHINode* phi = builder->CreatePHI(is_tr->getType(), 2, "ternary_val");
-                phi->addIncoming(is_tr, thenEndBB);
-                phi->addIncoming(is_fl, elseEndBB);
-                return phi;
-            }
-            if (funcName == "`inline" && !call.arg_nodes.empty()) {
-                StringNode* data = std::get_if<StringNode>(&call.arg_nodes.front());
-                if (data == nullptr) {
-                    cg_error((*varAccess)->var_name_tok.pos, "arg 1 must be a compile-time string: " + funcName, "QC-S217");
-                    return nullptr;
-                }
-                std::string asm_text = data->tok.value;
-                std::vector<AsmOp> output_ops;
-                std::vector<AsmOp> input_ops;
-                std::vector<std::string> clobbers;
-                /*
-                struct AsmOp {
-      bool isOutput;
-      int index;
-      char kind;
-      };  */
-                bool isATT = false;
-                std::string finalized = "";
-                for (size_t i = 0; i < asm_text.length(); i++) {
-                    char c = asm_text[i];
-                    if (i == 0 && c == ';') {
-                        if (!(i + 2 >= asm_text.size())) { isATT = asm_text[i + 1] == 'A' && asm_text[i + 2] == 'T' && asm_text[i + 3] == 'T'; }
-                    }
-                    if (c != '$') {
-                        finalized += c;
-                        continue;
-                    } else {
-                        if (asm_text.length() <= i + 1) {
-                            cg_error((*varAccess)->var_name_tok.pos, "invalid operand placeholder: " + funcName, "QC-S218");
-                            return nullptr;
-                        }
-                        finalized += c;
-                        i++;
-                        AsmOp op;
-                        op.isOutput = false;
-                        op.isRW = false;
-                        try {
-                            if (i >= asm_text.size() || !std::isdigit(asm_text[i])) {
-                                cg_error((*varAccess)->var_name_tok.pos, "expected number after $: " + funcName, "QC-S219");
-                                return nullptr;
-                            }
-                            int index = 0;
-                            while (i < asm_text.size() && std::isdigit(asm_text[i])) {
-                                finalized += asm_text[i];
-                                index = index * 10 + (asm_text[i] - '0');
-                                i++;
-                            }
-                            op.index = index;
-                        } catch (...) {
-                            cg_error((*varAccess)->var_name_tok.pos, "invalid operand index: " + funcName, "QC-S220");
-                            return nullptr;
-                        }
-                        if (asm_text.length() <= i + 1) {
-                            cg_error((*varAccess)->var_name_tok.pos, "invalid operand placeholder: " + funcName, "QC-S218");
-                            return nullptr;
-                        }
-                        if (i < asm_text.size() && asm_text[i] == '=') {
-                            op.isOutput = true;
-                            i++;
-                        } else if (i < asm_text.size() && asm_text[i] == '+') {
-                            op.isRW = true;
-                            i++;
-                        }
-                        if (i >= asm_text.size()) {
-                            cg_error((*varAccess)->var_name_tok.pos,
-                                     "expected operand kind after asm "
-                                     "operand index: " +
-                                         funcName,
-                                     "QC-S221");
-                            return nullptr;
-                        }
-                        char kind = asm_text[i];
-                        if (kind != 'r' && kind != 'm' && kind != 'i' && kind != 'g') {
-                            cg_error((*varAccess)->var_name_tok.pos, "invalid asm operand kind: " + funcName, "QC-S222");
-                            return nullptr;
-                        }
-                        op.kind = kind;
-                        if (op.isOutput || op.isRW) {
-                            output_ops.push_back(op);
-                        } else {
-                            input_ops.push_back(op);
-                        }
-                    }
-                }
-                StringNode* clobber_string_node = std::get_if<StringNode>(&call.arg_nodes.back());
-                if (clobber_string_node == nullptr) {
-                    cg_error((*varAccess)->var_name_tok.pos, "final arg must be a compile-time string: " + funcName, "QC-S223");
-                    return nullptr;
-                }
-                std::string clobber_string = clobber_string_node->tok.value;
-                size_t i = 0;
-                while (i < clobber_string.size()) {
-                    if (clobber_string[i] != '~') {
-                        i++;
-                        continue;
-                    }
-                    i++;
-                    while (i < clobber_string.size() && isspace(clobber_string[i])) i++;
-                    if (i >= clobber_string.size() || clobber_string[i] != '{') {
-                        cg_error((*varAccess)->var_name_tok.pos, "invalid clobber syntax: expected '{'", "QC-S224");
-                        return nullptr;
-                    }
-                    i++;
-                    while (i < clobber_string.size()) {
-                        while (i < clobber_string.size() && isspace(clobber_string[i])) { i++; }
-                        std::string reg;
-                        while (i < clobber_string.size() && clobber_string[i] != ',' && clobber_string[i] != '}') {
-                            if (!isspace(clobber_string[i])) reg += clobber_string[i];
-                            i++;
-                        }
-                        if (!reg.empty()) {
-                            if (reg == "rsp" || reg == "esp" || reg == "rbp" || reg == "ebp") {
-                                warn("asm-clobber-stack-pointer", (*varAccess)->var_name_tok.pos,
-                                     reg + " is the stack pointer and cannot be clobbered because the compiler "
-                                           "relies on it to track local variables and manage function calls and "
-                                           "returns; modifying it may corrupt the stack and cause undefined behavior",
-                                     "QC-W007");
-                                return nullptr;
-                            }
-                            clobbers.push_back("~{" + reg + "}");
-                        }
-                        while (i < clobber_string.size() && isspace(clobber_string[i])) { i++; }
-                        if (i < clobber_string.size() && clobber_string[i] == ',') {
-                            i++;
-                            continue;
-                        }
-                        if (i < clobber_string.size() && clobber_string[i] == '}') {
-                            i++;
-                            break;
-                        }
-                        cg_error((*varAccess)->var_name_tok.pos, "invalid clobber syntax: expected ',' or '}'", "QC-S226");
-                        return nullptr;
-                    }
-                }
-                std::unordered_set<int> output_indices;
-                std::unordered_set<int> input_indices;
-                for (const auto& op : output_ops) output_indices.insert(op.index);
-                for (const auto& op : input_ops) input_indices.insert(op.index);
-
-                for (int idx : input_indices) {
-                    if (output_indices.contains(idx)) {
-                        cg_error((*varAccess)->var_name_tok.pos, "asm operand " + std::to_string(idx) + " used as both input and output", "QC-S227");
-                        return nullptr;
-                    }
-                }
-
-                int output_count = (int)output_indices.size();
-                for (int i = 0; i < output_count; i++) {
-                    if (!output_indices.contains(i)) {
-                        cg_error((*varAccess)->var_name_tok.pos,
-                                 "output operands must be contiguous "
-                                 "starting at index 0",
-                                 "QC-S228");
-                        return nullptr;
-                    }
-                }
-
-                for (int idx : input_indices) {
-                    if (idx < output_count) {
-                        cg_error((*varAccess)->var_name_tok.pos, "input operands must come after all outputs", "QC-S229");
-                        return nullptr;
-                    }
-                }
-                std::map<int, AsmOp> unique_outputs;
-                std::map<int, AsmOp> unique_inputs;
-                for (const auto& op : output_ops) {
-                    if (!unique_outputs.contains(op.index)) { unique_outputs[op.index] = op; }
-                }
-                for (const auto& op : input_ops) {
-                    if (!unique_inputs.contains(op.index)) { unique_inputs[op.index] = op; }
-                }
-                std::vector<llvm::Type*> input_types;
-                std::vector<llvm::Value*> input_values;
-                std::vector<llvm::Value*> output_ptrs;
-                std::vector<llvm::Type*> output_types;
-                for (auto& [idx, op] : unique_inputs) {
-                    if (idx + 1 >= call.arg_nodes.size() - 1) {
-                        cg_error((*varAccess)->var_name_tok.pos, "asm input index out of range", "QC-S230");
-                        return nullptr;
-                    }
-                    auto it = std::next(call.arg_nodes.begin(), idx + 1);
-                    llvm::Value* val = (op.kind == 'm' ? emitLValue(*it) : emitExpr(*it));
-                    if (!val) return nullptr;
-                    input_values.push_back(val);
-                    input_types.push_back(val->getType());
-                }
-                std::vector<std::pair<unsigned, llvm::Type*>> memory_element_types;
-                for (auto& [idx, op] : unique_outputs) {
-                    auto it = std::next(call.arg_nodes.begin(), idx + 1);
-                    llvm::Value* out_ptr = emitLValue(*it);
-                    if (!out_ptr) return nullptr;
-                    if (op.kind == 'm') {
-                        input_values.push_back(out_ptr);
-                        input_types.push_back(out_ptr->getType());
-                        memory_element_types.push_back({(unsigned)input_values.size() - 1, llvmTypeFor(getExpressionType(*it))});
-                    }
-                    if (op.kind == 'r') {
-                        auto type = getExpressionType(*it);
-                        output_types.push_back(llvmTypeFor(type));
-                        output_ptrs.push_back(out_ptr);
-                    }
-                }
-                llvm::Type* return_ty = builder->getVoidTy();
-                if (output_types.size() == 1) {
-                    return_ty = output_types[0];
-                } else if (output_types.size() > 1) {
-                    return_ty = llvm::StructType::get(context, output_types);
-                }
-                llvm::FunctionType* fn_ty = llvm::FunctionType::get(return_ty, input_types, false);
-                std::string constraints;
-                bool first = true;
-                for (auto& [idx, op] : unique_outputs) {
-                    if (!first) constraints += ",";
-                    if (op.kind == 'm') {
-                        constraints += (op.isRW ? "+*m" : "=*m");
-                    } else {
-                        constraints += (op.isRW ? "+" : "=");
-                        constraints += op.kind;
-                    }
-                    first = false;
-                }
-                for (auto& [idx, op] : unique_inputs) {
-                    if (!first) constraints += ",";
-                    constraints += op.kind;
-                    first = false;
-                }
-                for (const auto& clobber : clobbers) {
-                    if (!first) constraints += ",";
-                    constraints += clobber;
-                    first = false;
-                }
-                llvm::InlineAsm* asm_fn;
-                if (isATT) {
-                    asm_fn = llvm::InlineAsm::get(fn_ty, finalized, constraints, true);
-                } else {
-                    asm_fn = llvm::InlineAsm::get(fn_ty, finalized, constraints, true, false, llvm::InlineAsm::AD_Intel);
-                }
-                llvm::CallInst* asm_call = builder->CreateCall(fn_ty, asm_fn, input_values);
-                for (auto& [idx, ty] : memory_element_types) {
-                    llvm::Attribute attr = llvm::Attribute::get(context, llvm::Attribute::ElementType, ty);
-                    asm_call->addParamAttr(idx, attr);
-                }
-                llvm::Value* asm_result = asm_call;
-                if (output_types.empty()) { return nullptr; }
-                if (output_types.size() == 1) {
-                    builder->CreateStore(asm_result, output_ptrs[0]);
-                    return asm_result;
-                }
-                for (unsigned i = 0; i < output_types.size(); ++i) {
-                    llvm::Value* value = builder->CreateExtractValue(asm_result, {i}, "asm_output");
-                    builder->CreateStore(value, output_ptrs[i]);
-                }
-                return asm_result;
-            }
-            if (funcName == "`next" && !call.arg_nodes.empty()) {
-                if (auto acc = std::get_if<VarAccessNode*>(&call.arg_nodes.front())) {
-                    std::string var_name = (*acc)->var_name_tok.value;
-                    if (resolveVarType(var_name) != "...") {
-                        cg_error((*varAccess)->var_name_tok.pos, "argument one must be a variadic argument: " + funcName, "QC-S231");
-                        return nullptr;
-                    }
-                    StringNode* expectedType = std::get_if<StringNode>(&call.arg_nodes.back());
-                    TypeValueNode* otherExpType = std::get_if<TypeValueNode>(&call.arg_nodes.back());
-                    if (!expectedType && !otherExpType) {
-                        cg_error((*varAccess)->var_name_tok.pos, "argument two must be a string storing the type or the type. (" + funcName + ")",
-                                 "QC-T047");
-                        return nullptr;
-                    }
-                    llvm::Value* ConvertedValue = nullptr;
-                    llvm::Function* nextElem = module->getFunction("qc_variadic_next");
-                    if (!nextElem) {
-                        llvm::FunctionType* nextElemFnTy = llvm::FunctionType::get(llvm::PointerType::get(context, 0),
-                                                                                   {llvm::PointerType::get(context, 0)}, false);
-                        nextElem = llvm::Function::Create(nextElemFnTy, llvm::Function::InternalLinkage, "qc_variadic_next", module);
-                    }
-                    llvm::Value* VariableAddr = resolveVariable(var_name);
-                    llvm::Value* RawSlot = builder->CreateCall(nextElem, builder->CreateLoad(builder->getPtrTy(), VariableAddr, "variad"),
-                                                               "variadc_arg");
-                    llvm::Type* TargetType = llvmTypeFor(expectedType ? expectedType->tok.value : otherExpType->tok.value);
-                    if (!TargetType) {
-                        cg_error((*varAccess)->var_name_tok.pos, "argument two must be a valid type", "QC-T048");
-                        return nullptr;
-                    }
-                    if (TargetType->isIntegerTy()) {
-                        ConvertedValue = builder->CreatePtrToInt(RawSlot, TargetType, "vararg_int");
-                    } else if (TargetType->isPointerTy()) {
-                        ConvertedValue = builder->CreateBitCast(RawSlot, TargetType, "vararg_ptr");
-                    } else if (TargetType->isFloatingPointTy()) {
-                        llvm::Type* Int64Ty = builder->getIntNTy(getPtrSize());
-                        llvm::Value* RawInt = builder->CreatePtrToInt(RawSlot, Int64Ty, "vararg_fp_bits");
-
-                        if (TargetType->isFloatTy()) {
-                            llvm::Value* Int32Trunc = builder->CreateTrunc(RawInt, builder->getInt32Ty());
-                            ConvertedValue = builder->CreateBitCast(Int32Trunc, TargetType, "vararg_float");
-                        } else {
-                            ConvertedValue = builder->CreateBitCast(RawInt, TargetType, "vararg_double");
-                        }
-                    } else if (TargetType->isStructTy()) {
-                        ConvertedValue = builder->CreateLoad(TargetType, RawSlot, "vararg_struct");
-                    }
-                    return ConvertedValue;
-                } else {
-                    cg_error((*varAccess)->var_name_tok.pos, "argument one must be a direct variadic argument: " + funcName, "QC-S232");
-                }
-                return nullptr;
-            }
-            if (funcName == "`is_empty" && !call.arg_nodes.empty()) {
-                if (auto acc = std::get_if<VarAccessNode*>(&call.arg_nodes.back())) {
-                    std::string var_name = (*acc)->var_name_tok.value;
-                    if (resolveVarType(var_name) != "...") {
-                        cg_error((*acc)->var_name_tok.pos, "argument must be a variadic argument: " + funcName, "QC-S233");
-                        return nullptr;
-                    }
-                    llvm::Function* isEmpty = module->getFunction("qc_variadic_is_empty");
-                    if (!isEmpty) {
-                        llvm::FunctionType* isEmptyFnTy = llvm::FunctionType::get(llvm::PointerType::get(context, 0),
-                                                                                  {llvm::PointerType::get(context, 0)}, false);
-                        isEmpty = llvm::Function::Create(isEmptyFnTy, llvm::Function::InternalLinkage, "qc_variadic_is_empty", module);
-                    }
-                    llvm::Value* VariableAddr = resolveVariable(var_name);
-                    return builder->CreateCall(isEmpty, builder->CreateLoad(builder->getPtrTy(), VariableAddr, "variad"), "variadc_is_empty");
-                } else {
-                    cg_error(get_pos(call.arg_nodes.back()), "argument must be a direct variadic argument: " + funcName, "QC-S234");
-                }
-                return nullptr;
-            }
-            if (funcName == "`panic") {
-                llvm::Value* msg = call.arg_nodes.empty() ? builder->CreateGlobalString("panic") : emitExpr(call.arg_nodes.back());
-                auto pos = get_pos(&call);
-                llvm::Value* file = builder->CreateGlobalString(SourceManager::instance().get_file_name(pos.file_id));
-                llvm::Value* line = builder->getInt32(pos.line);
-                llvm::FunctionCallee fn = module->getOrInsertFunction(
-                    "__qc_panic",
-                    llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy(), builder->getPtrTy(), builder->getInt32Ty()}, false));
-                auto* call = builder->CreateCall(fn, {msg, file, line});
-                call->setDoesNotReturn();
-                builder->CreateUnreachable();
-                return nullptr;
-            }
-            if (funcName == "`has_method") {
-                std::string typeName = "";
-                std::string fieldName = "";
-                if (TypeValueNode* t = std::get_if<TypeValueNode>(&(call.arg_nodes.back()))) { typeName = resolveTypeName(t->tok.value, false); }
-                if (StringNode* val = std::get_if<StringNode>(&(call.arg_nodes.front()))) { fieldName = val->tok.value; }
-                if (typeName.empty() || fieldName.empty()) {
-                    cg_error(get_pos(&call), "has_method arg 1 is the type and arg 2 is the name", "QC-ITSC");
-                    return nullptr;
-                }
-                auto it = userTypes.find(baseTypeName(typeName));
-                bool has = it != userTypes.end() && std::ranges::any_of(it->second.classMethods, [&fieldName](const ClassMethodInfo& method) -> bool {
-                               return fieldName == method.name_tok.value;
-                           });
-                return builder->getInt1(has);
-            }
-            if (funcName == "`has_field") {
-                std::string typeName = "";
-                std::string fieldName = "";
-                if (TypeValueNode* t = std::get_if<TypeValueNode>(&(call.arg_nodes.back()))) { typeName = resolveTypeName(t->tok.value, false); }
-                if (StringNode* val = std::get_if<StringNode>(&(call.arg_nodes.front()))) { fieldName = val->tok.value; }
-                if (typeName.empty() || fieldName.empty()) {
-                    cg_error(get_pos(&call), "has_field arg 1 is the type and arg 2 is the name", "QC-ITSC");
-                    return nullptr;
-                }
-                auto it = userTypes.find(baseTypeName(typeName));
-                bool has = it != userTypes.end() &&
-                           (std::ranges::any_of(it->second.fields,
-                                                [&fieldName](const StructField& field) -> bool { return fieldName == field.name; }) ||
-                            std::ranges::any_of(it->second.classFields,
-                                                [&fieldName](const ClassField& field) -> bool { return fieldName == field.name; }));
-                return builder->getInt1(has);
-            }
-            if (funcName == "`abs") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "abs takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Abs, call.arg_nodes);
-            } else if (funcName == "`sqrt") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "sqrt takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Sqrt, call.arg_nodes);
-            } else if (funcName == "`sin") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "sin takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Sin, call.arg_nodes);
-            } else if (funcName == "`cos") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "cos takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Cos, call.arg_nodes);
-            } else if (funcName == "`tan") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "tan takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Tan, call.arg_nodes);
-            } else if (funcName == "`exp") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "exp takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Exp, call.arg_nodes);
-            } else if (funcName == "`exp2") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "exp2 takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Exp2, call.arg_nodes);
-            } else if (funcName == "`log") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "log takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Log, call.arg_nodes);
-            } else if (funcName == "`log2") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "log2 takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Log2, call.arg_nodes);
-            } else if (funcName == "`log10") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "log10 takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Log10, call.arg_nodes);
-            } else if (funcName == "`floor") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "floor takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Floor, call.arg_nodes);
-            } else if (funcName == "`ceil") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "ceil takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Ceil, call.arg_nodes);
-            } else if (funcName == "`trunc") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "trunc takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Trunc, call.arg_nodes);
-            } else if (funcName == "`round") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "round takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Round, call.arg_nodes);
-            } else if (funcName == "`mul_add" != 3) {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "mul_add takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::MulAdd, call.arg_nodes);
-            } else if (funcName == "`min") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "min takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Min, call.arg_nodes);
-            } else if (funcName == "`max") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "max takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Max, call.arg_nodes);
-            } else if (funcName == "`mod") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "mod takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Mod, call.arg_nodes);
-            } else if (funcName == "`rem") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "rem takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Rem, call.arg_nodes);
-            } else if (funcName == "`div_exact") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "div_exact takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::DivExact, call.arg_nodes);
-            } else if (funcName == "`div_floor") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "div_floor takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::DivFloor, call.arg_nodes);
-            } else if (funcName == "`div_trunc") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "div_trunc takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::DivTrunc, call.arg_nodes);
-            } else if (funcName == "`clz") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "clz takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Clz, call.arg_nodes);
-            } else if (funcName == "`ctz") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "ctz takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::Ctz, call.arg_nodes);
-            } else if (funcName == "`pop_count") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "pop_count takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::PopCount, call.arg_nodes);
-            } else if (funcName == "`byte_swap") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "byte_swap takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::ByteSwap, call.arg_nodes);
-            } else if (funcName == "`bit_reverse") {
-                if (call.arg_nodes.empty()) {
-                    cg_error(get_pos(&call), "bit_reverse takes one argument.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::BitReverse, call.arg_nodes);
-            } else if (funcName == "`shl_exact") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "shl_exact takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::ShlExact, call.arg_nodes);
-            } else if (funcName == "`shr_exact") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "shr_exact takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::ShrExact, call.arg_nodes);
-            } else if (funcName == "`add_with_overflow") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "add_with_overflow takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::AddWithOverflow, call.arg_nodes);
-            } else if (funcName == "`sub_with_overflow") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "sub_with_overflow takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::SubWithOverflow, call.arg_nodes);
-            } else if (funcName == "`mul_with_overflow") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "mul_with_overflow takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::MulWithOverflow, call.arg_nodes);
-            } else if (funcName == "`shl_with_overflow") {
-                if (call.arg_nodes.size() != 2) {
-                    cg_error(get_pos(&call), "shl_with_overflow takes two arguments.", "QC-ITSC");
-                    return nullptr;
-                }
-                return emitMathBuiltin(BuiltinOp::ShlWithOverflow, call.arg_nodes);
             }
             llvm::Function* fn = module->getFunction(runtimeName);
             if (!fn) {
@@ -6767,7 +6962,7 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
         }
     }
     if (targetClass.empty()) return (cg_error((*call)->method_name.pos, "cannot resolve target", "QC-S253"), nullptr);
-    if (userTypes.count(targetClass) && userTypes.at(targetClass).kind != UserTypeKind::Class || !userTypes.count(targetClass)) {
+    if ((userTypes.count(targetClass) && userTypes.at(targetClass).kind != UserTypeKind::Class) || !userTypes.count(targetClass)) {
         std::string funcName = targetClass + "_" + methodName;
         auto funcDefIt = functionDefs.find(baseTypeName(funcName));
         if (funcDefIt != functionDefs.end()) {
@@ -6804,7 +6999,7 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
             }
             size_t paramNo = 0;
             for (auto& param : funcDef->params) {
-                if (paramNo >= (*call)->args.size()) {
+                if (paramNo != 0 && paramNo >= (*call)->args.size()) {
                     if (param.default_value.has_value()) {
                         AnyNode& defaultRef = const_cast<AnyNode&>(param.default_value.value());
                         llvm::Value* defVal = adaptArgumentForParam(emitExpr(defaultRef), defaultRef, fn->getFunctionType()->getParamType(paramNo),
@@ -6834,6 +7029,25 @@ llvm::Value* LLVMCompiler::emitMthdCall(MethodCallNode* const* methodCall) {
             if (!fn) {
                 cg_error((*call)->method_name.pos, "method '" + methodName + "' not found on type '" + targetClass + "'", "QC-T052");
                 return nullptr;
+            }
+            unsigned paramIdx = 0;
+            unsigned numParams = fn->getFunctionType()->getNumParams();
+            for (llvm::Value* arg : argValues) {
+                if (!arg) {
+                    cg_error(get_pos(*call), "call validation failed: failed to emit arg", "QC-CAL3");
+                    return nullptr;
+                }
+                if (fn->getFunctionType()->isVarArg() && paramIdx >= numParams) { continue; }
+                if (paramIdx >= numParams || arg->getType() != fn->getFunctionType()->getParamType(paramIdx)) {
+                    Position pos = paramIdx < (*call)->args.size() ? get_pos((*call)->args[paramIdx]) : get_pos(*call);
+                    cg_error(pos,
+                             paramIdx >= numParams ? "call validation failed: too many arguments (" + std::to_string(argValues.size()) + " vs " +
+                                                         std::to_string(numParams) + ")"
+                                                   : "call validation failed: arg " + std::to_string(paramIdx + 1) + " is of invalid type",
+                             "QC-CAL3");
+                    return nullptr;
+                }
+                paramIdx++;
             }
             return builder->CreateCall(fn, argValues);
         }
@@ -6957,7 +7171,7 @@ llvm::Value* LLVMCompiler::emitFieldAssign(FieldAssignNode* const* fieldAssign) 
             return builder->getInt32(0);
         }
     }
-    PropertyAccessNode tempProp((*fieldAssign)->base, Token(), (*fieldAssign)->field_name);
+    PropertyAccessNode tempProp((*fieldAssign)->base, (*fieldAssign)->field_name);
     llvm::Value* fieldPtr = emitPropertyAddress(tempProp);
     AnyNode tempVariant = new PropertyAccessNode(tempProp);
     std::string fieldTypeStr = getExpressionType(tempVariant, true);
@@ -7224,7 +7438,19 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
         llvm::Function* currentTarget = emitFuncDef(implFn);
         if (!currentTarget) return nullptr;
         currentTarget->setLinkage(llvm::Function::InternalLinkage);
-        llvm::FunctionType* fTy = llvmFuncTypeFor(fn.return_types, fn.params);
+        llvm::FunctionType* fTy = nullptr;
+        bool savedDeducingReturn = deducingReturn;
+        std::string savedRetConcept = returnConcept;
+        if (fn.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(fn.return_types[0].value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(fn.return_types[0].value))).kind == UserTypeKind::Concept) {
+            deducingReturn = true;
+            returnConcept = fn.return_types[0].value;
+            fTy = llvmFuncTypeFor({Token(fn.return_types[0].type, "void", fn.return_types[0].pos)}, fn.params);
+        } else {
+            deducingReturn = false;
+            returnConcept = "";
+            fTy = llvmFuncTypeFor(fn.return_types, fn.params);
+        }
         for (int i = (int)fn.modifiers.size() - 1; i >= 0; --i) {
             Token modTok = fn.modifiers[i];
             if (!modifiers.count(modTok.value)) {
@@ -7304,10 +7530,24 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
             currentSubprogram = oldSubprogram;
             builder->SetCurrentDebugLocation(oldDebugLoc);
         }
+        deducingReturn = savedDeducingReturn;
+        returnConcept = savedRetConcept;
         functions[name] = currentTarget;
         return currentTarget;
     }
-    llvm::FunctionType* fTy = llvmFuncTypeFor(fn.return_types, fn.params);
+    llvm::FunctionType* fTy = nullptr;
+    bool savedDeducingReturn = deducingReturn;
+    std::string savedRetConcept = returnConcept;
+    if (fn.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(fn.return_types[0].value))) &&
+        userTypes.at(baseTypeName(resolveTypeName(fn.return_types[0].value))).kind == UserTypeKind::Concept) {
+        deducingReturn = true;
+        returnConcept = fn.return_types[0].value;
+        fTy = llvmFuncTypeFor({Token(fn.return_types[0].type, "void", fn.return_types[0].pos)}, fn.params);
+    } else {
+        deducingReturn = false;
+        returnConcept = "";
+        fTy = llvmFuncTypeFor(fn.return_types, fn.params);
+    }
     if (!fTy) return nullptr;
     llvm::GlobalValue::LinkageTypes linkage = llvm::Function::ExternalLinkage;
     auto* func = module->getFunction(name);
@@ -7342,7 +7582,10 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
         }
         if (it->type.value.ends_with("restrict")) { func->addParamAttr(i, llvm::Attribute::NoAlias); }
     }
-    if (fn.is_foreign || fn.is_header) return func;
+    if (fn.is_foreign || fn.is_header) {
+        if (deducingReturn) cg_error(fn.getPos(), "deduced function return types cannot be in function prototypes, only definitions.", "QC-DEDU");
+        return func;
+    }
     func->setLinkage(llvm::Function::WeakODRLinkage);
     auto savedDefers = defersStack;
     defersStack.clear();
@@ -7425,6 +7668,8 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
     errdefersStack = savedErrdefers;
     defersStack = savedDefers;
     currentSubprogram = oldSubprogram;
+    deducingReturn = savedDeducingReturn;
+    returnConcept = savedRetConcept;
     builder->SetCurrentDebugLocation(oldDebugLoc);
     return func;
 }
@@ -7488,6 +7733,36 @@ void LLVMCompiler::emitMultiRet(MultiReturnNode* mret) {
 void LLVMCompiler::emitRet(ReturnNode* ret) {
     setDebugLocation(ret->getPos());
     emitDefersDownTo(0);
+    if (deducingReturn) {
+        std::string returnType = resolveTypeName(getExpressionType(ret->value, false), false);
+        if (!proveConceptForType(returnConcept, returnType, ret->getPos(), {}, {})) {
+            cg_error(ret->getPos(), "function return type fails to prove concept " + returnConcept, "QC-CORT");
+            return;
+        }
+        llvm::BasicBlock* curBB = builder->GetInsertBlock();
+        llvm::Function* dummyFn = curBB->getParent();
+        std::string fnName = dummyFn->getName().str();
+        llvm::FunctionType* realFTy = llvm::FunctionType::get(llvmTypeFor(returnType), dummyFn->getFunctionType()->params(),
+                                                              dummyFn->getFunctionType()->isVarArg());
+        llvm::Function* realFn = llvm::Function::Create(realFTy, dummyFn->getLinkage(), "", module);
+        realFn->takeName(dummyFn);
+        realFn->copyAttributesFrom(dummyFn);
+        realFn->splice(realFn->begin(), dummyFn);
+        for (auto [oldArg, newArg] : llvm::zip(dummyFn->args(), realFn->args())) { oldArg.replaceAllUsesWith(&newArg); }
+        functions[fnName] = realFn;
+        functionSignatures[fnName].type = realFTy;
+        if (functionDefs.contains(fnName) && functionDefs[fnName] && functionDefs[fnName]->return_types.size() != 0) {
+            functionDefs[fnName]->return_types[0].value = returnType;
+        }
+        dummyFn->eraseFromParent();
+        deducingReturn = false;
+        returnConcept.clear();
+        builder->SetInsertPoint(curBB);
+        currentFunction = realFn;
+        llvm::SmallVector<llvm::Metadata*, 4> retTypes = {llvm::MDString::get(context, returnType)};
+        realFn->setMetadata("qc.return_types", llvm::MDNode::get(context, retTypes));
+        if (currentThis && realFTy->getNumParams() > 0) currentThis = realFn->getArg(0);
+    }
     if (auto varAccess = std::get_if<VarAccessNode*>(&ret->value)) {
         std::string name = (*varAccess)->var_name_tok.value;
         llvm::Value* alloc = getVarAddress(name);
@@ -7688,7 +7963,7 @@ void LLVMCompiler::emitIf(IfNode* if_node) {
                  "QC-W015");
         }
         cond = normalizeValue(cond, if_node->condition);
-        cond = toTruthiness(cond, get_pos(if_node->condition));
+        cond = toTruthiness(cond);
         if (!cond) {
             exitScope();
             return;
@@ -7720,7 +7995,7 @@ void LLVMCompiler::emitIf(IfNode* if_node) {
             llvm::Value* elifCond = emitExpr(if_node->elif_branches[i].first);
             if (!elifCond) return;
             elifCond = normalizeValue(elifCond, if_node->elif_branches[i].first);
-            elifCond = toTruthiness(elifCond, get_pos(if_node->elif_branches[i].first));
+            elifCond = toTruthiness(elifCond);
             comptimeValue = llvm::dyn_cast<llvm::ConstantInt>(elifCond);
             if (comptimeValue) {
                 warn("constant-condition", get_pos(if_node),
@@ -7784,7 +8059,7 @@ llvm::Value* LLVMCompiler::emitWhile(WhileNode* while_node) {
     llvm::Value* cond = emitExpr(while_node->condition);
     if (!cond) return nullptr;
     cond = normalizeValue(cond, while_node->condition);
-    cond = toTruthiness(cond, get_pos(while_node->condition));
+    cond = toTruthiness(cond);
     if (!cond) return nullptr;
     builder->CreateCondBr(cond, bodyBB, endBB);
     builder->SetInsertPoint(bodyBB);
@@ -7850,7 +8125,7 @@ llvm::Value* LLVMCompiler::emitFor(ForNode* for_node) {
     llvm::Value* cond = emitExpr(for_node->condition);
     if (!cond) return nullptr;
     cond = normalizeValue(cond, for_node->condition);
-    cond = toTruthiness(cond, get_pos(for_node->condition));
+    cond = toTruthiness(cond);
     if (!cond) return nullptr;
     builder->CreateCondBr(cond, bodyBB, endBB);
     builder->SetInsertPoint(bodyBB);
@@ -8837,7 +9112,7 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
                 cg_error(get_pos(*c.condition), "failed to emit condition in fits", "QC-FTS1");
                 return;
             }
-            if (!cond->getType()->isIntegerTy(1)) cond = toTruthiness(cond, get_pos(*c.condition));
+            if (!cond->getType()->isIntegerTy(1)) cond = toTruthiness(cond);
             builder->CreateCondBr(cond, matchBB, nextBB);
         } else {
             builder->CreateBr(matchBB);
@@ -8918,6 +9193,11 @@ void LLVMCompiler::emitFits(FitsNode* fits) {
     currentSubprogram = oldSubprogram;
     builder->SetCurrentDebugLocation(oldDebugLoc);
 }
+void LLVMCompiler::emitProves(ProvesNode* proves) {
+    if (!proveConceptForType(proves->conceptName.value, proves->proverName.value, proves->getPos(), proves->additionalProof, proves->namespacePath)) {
+        cg_error(proves->getPos(), "type " + proves->proverName.value + " fails to prove concept " + proves->conceptName.value, "QC-PRVS");
+    }
+}
 void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
     if (builder->GetInsertBlock() == nullptr) {
         if (!(std::holds_alternative<NumberNode>(node) || std::holds_alternative<StringNode>(node) || std::holds_alternative<CharNode>(node) ||
@@ -8925,7 +9205,7 @@ void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
               std::holds_alternative<VarAssignNode*>(node) || std::holds_alternative<FuncDefNode*>(node) ||
               std::holds_alternative<TupleValueNode*>(node) || std::holds_alternative<ArrayDeclNode*>(node) ||
               std::holds_alternative<ArrayLiteralNode*>(node) || std::holds_alternative<NamespaceNode*>(node) ||
-              std::holds_alternative<TypeValueNode>(node) || std::holds_alternative<FitsNode>(node) ||
+              std::holds_alternative<TypeValueNode>(node) || std::holds_alternative<FitsNode>(node) || std::holds_alternative<ProvesNode*>(node) ||
               std::holds_alternative<std::monostate>(node))) {
             cg_error(get_pos(node), "invalid node type for a global statement", "QC-GLBL");
             return;
@@ -8935,7 +9215,9 @@ void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
         warn("unreachable-code", get_pos(node), "attempted to emit into terminated basic block (unreachable code)", "QC-W001");
         return;
     }
-    if (auto mret = safe_get<MultiReturnNode>(node)) {
+    if (auto proves = safe_get<ProvesNode>(node)) {
+        emitProves(proves);
+    } else if (auto mret = safe_get<MultiReturnNode>(node)) {
         emitMultiRet(mret);
     } else if (auto ret = safe_get<ReturnNode>(node)) {
         emitRet(ret);
@@ -9070,14 +9352,12 @@ void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
         return;
     }
 }
-std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_map<std::string, FunctionSignature> visibleFunctionSignatures,
-                                           std::unordered_map<std::string, FuncDefNode*> visibleFunctionDefs,
-                                           std::unordered_map<std::string, std::string> visibleArrayTypeStrings,
-                                           std::unordered_map<std::string, int> visibleArrayLengths,
-                                           std::unordered_map<std::string, std::string> visibleVarTypes,
-                                           std::unordered_map<std::string, llvm::FunctionType*> visibleLambdaTypes,
-                                           std::map<std::string, llvm::Function*> visibleSpecializedFunctions,
-                                           std::unordered_map<std::string, llvm::GlobalVariable*> visibleGlobals) {
+std::vector<CTError> LLVMCompiler::compile(
+    StatementsNode* root, std::unordered_map<std::string, FunctionSignature> visibleFunctionSignatures,
+    std::unordered_map<std::string, FuncDefNode*> visibleFunctionDefs, std::unordered_map<std::string, std::string> visibleArrayTypeStrings,
+    std::unordered_map<std::string, int> visibleArrayLengths, std::unordered_map<std::string, std::string> visibleVarTypes,
+    std::unordered_map<std::string, llvm::FunctionType*> visibleLambdaTypes, std::map<std::string, llvm::Function*> visibleSpecializedFunctions,
+    std::unordered_map<std::string, llvm::GlobalVariable*> visibleGlobals, std::unordered_map<std::string, ConceptProvee> proof_cache) {
     this->volatileVarsStack = {{}};
     this->functionSignatures = visibleFunctionSignatures;
     this->functionDefs = visibleFunctionDefs;
@@ -9088,6 +9368,7 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
     this->lambdaTypes = visibleLambdaTypes;
     this->localsStack = {{}};
     this->constsStack = {{}};
+    this->proof_cache = proof_cache;
     this->specializedFunctions = visibleSpecializedFunctions;
     for (auto& [className, info] : userTypes) {
         if (info.kind != UserTypeKind::Class) continue;
@@ -9226,13 +9507,29 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
             }
             namespaceStack.push_back(info.namespace_path.substr(start));
         }
+        namespaceStack.push_back(topLevel(className));
         for (size_t methodIdx = 0; methodIdx < info.classMethods.size(); methodIdx++) {
             auto& method = info.classMethods[methodIdx];
             if (std::find(genericMethodIndices[className].begin(), genericMethodIndices[className].end(), methodIdx) !=
                 genericMethodIndices[className].end()) {
                 continue;
             }
-            if (!method.generics.empty() || method.is_header) continue;
+            bool savedDeducingReturn = deducingReturn;
+            std::string savedRetConcept = returnConcept;
+            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+                deducingReturn = true;
+                returnConcept = method.return_types[0].value;
+            } else {
+                deducingReturn = false;
+                returnConcept = "";
+            }
+            if (!method.generics.empty() || method.is_header) {
+                cg_error(method.name_tok.pos, "function prototypes cannot have deduced return types", "QC-DEDU");
+                deducingReturn = savedDeducingReturn;
+                returnConcept = savedRetConcept;
+                continue;
+            }
             llvm::Function* fn = nullptr;
             auto& overloads = classMethods[className][method.name_tok.value];
             bool isStatic = method.is_static;
@@ -9465,6 +9762,8 @@ std::vector<CTError> LLVMCompiler::compile(StatementsNode* root, std::unordered_
                     builder->SetCurrentDebugLocation(oldDebugLoc);
                 }
             }
+            returnConcept = savedRetConcept;
+            deducingReturn = savedDeducingReturn;
             currentThis = oldThis;
             currentClassName = oldClassName;
             currentFunction = oldFunction;

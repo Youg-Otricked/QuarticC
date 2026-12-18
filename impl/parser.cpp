@@ -2185,18 +2185,9 @@ Prs Parser::atom() {
                     }
                     if (this->index != oldId && property_name.value != oldName) property_name.value += ">";
                 }
-                Token base_name_tok;
-                if (auto var = std::get_if<VarAccessNode*>(&base)) {
-                    base_name_tok = (*var)->var_name_tok;
-                } else {
-                    base_name_tok = Token(TokenType::IDENTIFIER, "", property_name.pos);
-                }
-
                 auto deref = new UnaryOpNode(Token(TokenType::MUL, "*", property_name.pos), base);
-
                 if (this->current_tok.type == TokenType::LPAREN) {
                     this->advance();
-
                     std::vector<AnyNode> args;
                     if (this->current_tok.type != TokenType::RPAREN) {
                         while (true) {
@@ -2216,7 +2207,7 @@ Prs Parser::atom() {
 
                     base = new MethodCallNode(deref, property_name, args);
                 } else {
-                    base = new PropertyAccessNode(deref, base_name_tok, property_name);
+                    base = new PropertyAccessNode(deref, property_name);
                 }
             } else if (this->current_tok.type == TokenType::DOT) {
                 this->advance();
@@ -2335,9 +2326,8 @@ Prs Parser::atom() {
 
                     base = new MethodCallNode(base, property_name, args);
                 } else {
-                    base = new PropertyAccessNode(base, ident, property_name);
+                    base = new PropertyAccessNode(base, property_name);
                 }
-
                 while (this->current_tok.type == TokenType::LBRACKET) {
                     std::vector<AnyNode> indices;
                     while (this->current_tok.type == TokenType::LBRACKET) {
@@ -2503,7 +2493,7 @@ Prs Parser::atom() {
 
                         base = new MethodCallNode(deref, property_name, args);
                     } else {
-                        base = new PropertyAccessNode(deref, base_name_tok, property_name);
+                        base = new PropertyAccessNode(deref, property_name);
                     }
                 } else if (this->current_tok.type == TokenType::DOT) {
                     this->advance();
@@ -2622,7 +2612,7 @@ Prs Parser::atom() {
 
                         base = new MethodCallNode(base, property_name, args);
                     } else {
-                        base = new PropertyAccessNode(base, ident, property_name);
+                        base = new PropertyAccessNode(base, property_name);
                     }
 
                     while (this->current_tok.type == TokenType::LBRACKET) {
@@ -2887,7 +2877,7 @@ Prs Parser::atom() {
 
                     base = new MethodCallNode(base, property_name, args);
                 } else {
-                    base = new PropertyAccessNode(base, base_name_tok, property_name);
+                    base = new PropertyAccessNode(base, property_name);
                 }
             }
             if (this->current_tok.type == TokenType::INCREMENT || this->current_tok.type == TokenType::DECREMENT) {
@@ -3283,7 +3273,7 @@ Prs Parser::assignment_expr() {
             AnyNode lhsBase = *(prop->base);
             if (binop_type == TokenType::EQ) { return res.success(new FieldAssignNode(lhsBase, field, right)); }
             AnyNode rhsBase = *(prop->base);
-            auto readProp = new PropertyAccessNode(rhsBase, prop->base_name_tok, field);
+            auto readProp = new PropertyAccessNode(rhsBase, field);
             AnyNode readPropNode = readProp;
             Token bin_tok(binop_type, get_token_name(binop_type), op_tok.pos);
             AnyNode binExpr = AnyNode{new BinOpNode(readPropNode, bin_tok, right)};
@@ -3577,6 +3567,1064 @@ Prs Parser::foreach_stmt() {
     }
     return res.success(new ForeachNode(elem_type, elem_name, collection, body, return_type, default_node));
 }
+[[gnu::noinline]]
+void Parser::parse_user_type(ParseResult& res) {
+    UserTypeInfo info;
+    bool is_abstract_class = false;
+    bool is_final_class = false;
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "abstract") {
+        this->advance();
+        if (this->current_tok.type != TokenType::KEYWORD || this->current_tok.value != "class") {
+            res.failure(new InvalidSyntaxError("QC-S078: Expected 'class' after 'abstract'", this->current_tok.pos));
+            return;
+        }
+        is_abstract_class = true;
+    }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "final") {
+        this->advance();
+        if (this->current_tok.type != TokenType::KEYWORD || this->current_tok.value != "class") {
+            res.failure(new InvalidSyntaxError("QC-S079: Expected 'class' after 'final'", this->current_tok.pos));
+            return;
+        }
+        is_final_class = true;
+    }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "class") {
+        this->advance();
+        if (this->current_tok.type != TokenType::IDENTIFIER) {
+            res.failure(new InvalidSyntaxError("QC-S086: Expected class name", this->current_tok.pos));
+            return;
+        }
+        Token class_name = this->current_tok;
+        this->advance();
+        std::vector<GenericType> generics;
+        parseGenerics(generics, res);
+        if (res.error) return;
+        auto saved_generics = this->current_generics;
+        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
+        std::string baseName = "";
+        bool has_vptr = false;
+        if (this->current_tok.type == TokenType::COLON) {
+            this->advance();
+            if (this->current_tok.type != TokenType::IDENTIFIER) {
+                res.failure(new InvalidSyntaxError("QC-S088: Expected base class name after ':'", this->current_tok.pos));
+                return;
+            }
+            baseName = this->current_tok.value;
+            this->advance();
+            if (this->current_tok.type == TokenType::LESS) {
+                baseName += "<";
+                this->advance();
+                int angleDepth = 1;
+                while (angleDepth > 0) {
+                    if (this->current_tok.type == TokenType::LESS) {
+                        angleDepth++;
+                        baseName += "<";
+                        this->advance();
+                    } else if (this->current_tok.type == TokenType::MORE) {
+                        angleDepth--;
+                        baseName += ">";
+                        if (angleDepth == 0) {
+                            this->advance();
+                            break;
+                        }
+                        this->advance();
+                    } else if (this->current_tok.type == TokenType::COMMA) {
+                        baseName += ",";
+                        this->advance();
+                    } else if (this->current_tok.type == TokenType::IDENTIFIER || this->current_tok.type == TokenType::KEYWORD) {
+                        baseName += parseTypeString();
+                    } else {
+                        res.failure(
+                            new InvalidSyntaxError("QC-G005: Unexpected token inside base class generic argument list", this->current_tok.pos));
+                        return;
+                    }
+                }
+            }
+        }
+        if (!baseName.empty()) {
+            auto* base_ptr = find_type(base_type_name(baseName));
+            if (base_ptr && base_ptr->kind == UserTypeKind::Class && base_ptr->is_final_class) {
+                res.failure(new InvalidSyntaxError("QC-S089: Cannot inherit from final class '" + base_type_name(baseName) + "'", class_name.pos));
+                return;
+            }
+            if (base_ptr) has_vptr = base_ptr->has_vptr;
+        }
+        if (this->current_tok.type == TokenType::SEMICOLON) {
+            this->advance();
+            UserTypeInfo tempInfo;
+            tempInfo.generics = generics;
+            tempInfo.baseClassName = baseName;
+            tempInfo.is_final_class = is_final_class;
+            tempInfo.kind = UserTypeKind::Class;
+            tempInfo.pos = class_name.pos;
+            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+            std::string full_key = currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value;
+            user_types[full_key] = tempInfo;
+            this->current_generics = saved_generics;
+            return;
+        }
+        if (this->current_tok.type != TokenType::LBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after class name", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        UserTypeInfo dummy;
+        dummy.baseClassName = baseName;
+        dummy.is_final_class = is_final_class;
+        dummy.kind = UserTypeKind::Class;
+        info.baseClassName = baseName;
+        info.is_final_class = is_final_class;
+        info.kind = UserTypeKind::Class;
+        info.pos = class_name.pos;
+        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+        dummy.is_abstract_class = is_abstract_class;
+        info.is_abstract_class = is_abstract_class;
+        std::string full_key = currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value;
+        dummy.generics = generics;
+        info.generics = generics;
+        dummy.namespace_path = currentNamespace;
+        info.namespace_path = currentNamespace;
+        user_types[base_type_name(full_key)] = dummy;
+        namespaceStack.push_back(class_name.value);
+        std::string saved_current_namespace = currentNamespace;
+        if (currentNamespace.empty()) {
+            currentNamespace = class_name.value;
+        } else {
+            currentNamespace += "::" + class_name.value;
+        }
+        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
+            if (this->current_tok.type == TokenType::KEYWORD &&
+                (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
+                 this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
+                 this->current_tok.value == "enum")) {
+                parse_user_type(res);
+                if (res.error) return;
+                continue;
+            }
+            std::string access = "public";
+            bool is_final_method = false;
+            bool is_volatile_method = false;
+            bool is_static = false;
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "final") {
+                is_final_method = true;
+                this->advance();
+            }
+            if (this->current_tok.type == TokenType::KEYWORD &&
+                (this->current_tok.value == "public" || this->current_tok.value == "private" || this->current_tok.value == "protected")) {
+                access = this->current_tok.value;
+                this->advance();
+            }
+            bool is_virtual = false;
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "virtual") {
+                is_virtual = true;
+                this->advance();
+                has_vptr = true;
+            }
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "static") {
+                is_static = true;
+                this->advance();
+            }
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "final") {
+                is_final_method = true;
+                this->advance();
+            }
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "volatile") {
+                is_volatile_method = true;
+                this->advance();
+            }
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "friend") {
+                this->advance();
+                info.friendClasses.push_back(parseTypeString());
+                if (this->current_tok.type != TokenType::SEMICOLON) {
+                    res.failure(new InvalidSyntaxError("QC-MS01: expected ; after friend class name", this->current_tok.pos));
+                    return;
+                }
+                this->advance();
+                continue;
+            }
+            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "friendly") {
+                this->advance();
+                info.friendlyClasses.push_back(parseTypeString());
+                if (this->current_tok.type != TokenType::SEMICOLON) {
+                    res.failure(new InvalidSyntaxError("QC-MS02: expected ; after friendly class name", this->current_tok.pos));
+                    return;
+                }
+                this->advance();
+                continue;
+            }
+            std::vector<Token> modifiers;
+            if (this->current_tok.type == TokenType::IDENTIFIER && user_types.find(this->current_tok.value) != user_types.end() &&
+                user_types[this->current_tok.value].kind == UserTypeKind::Modifier) {
+                modifiers.push_back(this->current_tok);
+                this->advance();
+            }
+            if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value == class_name.value) {
+                if (is_abstract_class) {
+                    res.failure(
+                        new InvalidSyntaxError("QC-S090: Cannot make constructor on abstract class '" + class_name.value + "'", class_name.pos));
+                    return;
+                }
+                Token next_tok;
+                if (index + 1 < tokens.size()) {
+                    next_tok = tokens[index + 1];
+                } else {
+                    next_tok = Token(TokenType::EOFT, "", this->current_tok.pos);
+                }
+                std::vector<GenericType> genericsM;
+                Token ctor_name = this->current_tok;
+                size_t oldPos = this->index;
+                parseGenerics(genericsM, res);
+                if (res.error) return;
+                next_tok = peek();
+                if (next_tok.type == TokenType::LPAREN) {
+                    this->advance();
+                    if (this->current_tok.type != TokenType::LPAREN) {
+                        res.failure(new InvalidSyntaxError("QC-S091: Expected '(' after constructor name", this->current_tok.pos));
+                        return;
+                    }
+
+                    ParseResult res;
+                    std::vector<GenericType> old_generics = this->current_generics;
+                    this->current_generics.insert(this->current_generics.end(), genericsM.begin(), genericsM.end());
+                    this->advance();
+                    std::vector<Parameter> params;
+                    if (this->current_tok.type != TokenType::RPAREN) {
+                        while (true) {
+                            params.push_back(this->parse_parameter());
+                            if (params.back().type.type == TokenType::VARADIC) { break; }
+                            if (this->current_tok.type == TokenType::COMMA) {
+                                this->advance();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if (this->current_tok.type != TokenType::RPAREN) {
+                        res.failure(new InvalidSyntaxError("QC-S064: Expected ')' after parameters", this->current_tok.pos));
+                        return;
+                    }
+                    this->advance();
+                    ClassMethodInfo mi;
+                    if (this->current_tok.type == TokenType::COLON) {
+                        this->advance();
+                        Token tok = this->current_tok;
+                        tok.value = this->parseTypeString();
+                        AnyNode node = res.reg(this->call(new VarAccessNode(tok)));
+                        if (res.error) return;
+                        mi.parentConstructorCall = *std::get_if<CallNode*>(&node);
+                    }
+                    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "explicit") {
+                        mi.is_explicit = true;
+                        this->advance();
+                    }
+                    if (this->current_tok.type == TokenType::SEMICOLON) {
+                        this->advance();
+                        this->current_generics = old_generics;
+                        mi.name_tok = ctor_name;
+                        mi.params.clear();
+                        mi.params = params;
+                        mi.return_types = {};
+                        mi.body = nullptr;
+                        mi.is_constructor = true;
+                        mi.access = access;
+                        mi.modifiers = modifiers;
+                        mi.is_volatile = is_volatile_method;
+                        mi.generics = genericsM;
+                        mi.is_header = true;
+                        info.classMethods.push_back(mi);
+                        continue;
+                    }
+                    if (this->current_tok.type != TokenType::LBRACE) {
+                        res.failure(new InvalidSyntaxError("QC-S003: Expected '{' to start constructor body", this->current_tok.pos));
+                        return;
+                    }
+                    this->advance();
+                    std::vector<AnyNode> body_stmts;
+                    while (true) {
+                        if (this->current_tok.type == TokenType::RBRACE) break;
+                        if (this->current_tok.type == TokenType::EOFT) {
+                            res.failure(new InvalidSyntaxError("QC-S092: Unexpected end of file in constructor body", this->current_tok.pos));
+                            return;
+                        }
+                        Prs st = this->statement();
+                        if (std::holds_alternative<Error*>(st)) {
+                            res.failure(std::get<Error*>(st));
+                            return;
+                        }
+                        if (!is_statement_node(st)) { continue; }
+                        AnyNode node = to_any_node(st);
+                        if (std::holds_alternative<std::monostate>(node)) { continue; }
+                        body_stmts.push_back(node);
+                    }
+                    if (this->current_tok.type != TokenType::RBRACE) {
+                        res.failure(new InvalidSyntaxError("QC-S093: Expected '}' to end constructor body", this->current_tok.pos));
+                        return;
+                    }
+                    auto body = new StatementsNode(body_stmts, true);
+                    this->advance();
+                    this->current_generics = old_generics;
+                    mi.name_tok = ctor_name;
+                    mi.params.clear();
+                    mi.params = params;
+                    mi.return_types = {};
+                    mi.body = body;
+                    mi.is_constructor = true;
+                    mi.access = access;
+                    mi.modifiers = modifiers;
+                    mi.is_volatile = is_volatile_method;
+                    mi.generics = genericsM;
+                    info.classMethods.push_back(mi);
+                    continue;
+                } else {
+                    this->index = oldPos;
+                    this->current_tok = peek(0);
+                }
+            }
+            if (this->current_tok.type != TokenType::KEYWORD && this->current_tok.type != TokenType::IDENTIFIER &&
+                this->current_tok.type != TokenType::LPAREN) {
+                res.failure(new InvalidSyntaxError("QC-T004: Expected type or constructor in class body", this->current_tok.pos));
+                return;
+            }
+            std::vector<Token> type_list;
+            auto parse_one_type_into = [&](Token& out_tok) -> bool {
+                std::string field_type = parseTypeString();
+                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
+                return true;
+            };
+            {
+                Token t;
+                if (!parse_one_type_into(t)) return;
+                type_list.push_back(t);
+            }
+            while (this->current_tok.type == TokenType::COMMA) {
+                this->advance();
+                Token t;
+                if (!parse_one_type_into(t)) return;
+                type_list.push_back(t);
+            }
+            Token name_tok;
+            if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value != "operator") {
+                name_tok = this->current_tok;
+                this->advance();
+            } else if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "operator") {
+                this->advance();
+                Token op_tok = this->current_tok;
+                Token long_ops[2] = {};
+                switch (op_tok.type) {
+                case TokenType::PLUS:
+                case TokenType::MINUS:
+                case TokenType::MUL:
+                case TokenType::DIV:
+                case TokenType::EQ_TO:
+                case TokenType::NOT_EQ:
+                case TokenType::EQ:
+                case TokenType::NOT:
+                case TokenType::AND:
+                case TokenType::OR:
+                case TokenType::MORE:
+                case TokenType::LESS:
+                case TokenType::MORE_EQ:
+                case TokenType::LESS_EQ:
+                case TokenType::POWER:
+                case TokenType::MOD:
+                case TokenType::XOR:
+                case TokenType::QNOT:
+                case TokenType::QAND:
+                case TokenType::QOR:
+                case TokenType::QXOR:
+                case TokenType::INCREMENT:
+                case TokenType::DECREMENT:
+                case TokenType::BITWISE_NOT:
+                case TokenType::RSHIFT:
+                case TokenType::LOGICAL_RSHIFT:
+                case TokenType::R_ROT:
+                case TokenType::LSHIFT:
+                case TokenType::L_ROT:
+                case TokenType::BITWISE_XOR:
+                case TokenType::PIPE:
+                case TokenType::AMPERSAND:
+                case TokenType::COLLAPSE_OR:
+                case TokenType::PLUS_EQ:
+                case TokenType::MINUS_EQ:
+                case TokenType::MUL_EQ:
+                case TokenType::DIV_EQ:
+                case TokenType::MOD_EQ:
+                case TokenType::BIT_X_EQ:
+                case TokenType::BIT_A_EQ:
+                case TokenType::BIT_O_EQ:
+                case TokenType::LSH_EQ:
+                case TokenType::RSH_EQ:
+                case TokenType::LRSH_EQ:
+                case TokenType::RROT_EQ:
+                case TokenType::LROT_EQ:
+                case TokenType::WRAP_MINUS:
+                case TokenType::WRAP_PLUS:
+                case TokenType::WRAP_MUL:
+                case TokenType::WRAP_PLUS_EQ:
+                case TokenType::WRAP_MINUS_EQ:
+                case TokenType::WRAP_MUL_EQ:
+                case TokenType::SAT_PLUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_MUL:
+                case TokenType::SAT_LSH:
+                case TokenType::SAT_PLUS_EQ:
+                case TokenType::SAT_MINUS_EQ:
+                case TokenType::SAT_MUL_EQ:
+                case TokenType::SAT_LSH_EQ:
+                case TokenType::COLLAPSE_AND: break;
+                case TokenType::LBRACE:
+                    this->advance();
+                    if (this->current_tok.type != TokenType::RBRACE) {
+                        res.failure(new InvalidSyntaxError("QC-S094: expected closing brace in operator{}", op_tok.pos));
+                        return;
+                    }
+                    break;
+                case TokenType::LPAREN:
+                    this->advance();
+                    if (this->current_tok.type != TokenType::RPAREN) {
+                        res.failure(new InvalidSyntaxError("QC-S094: expected closing paren in operator()", op_tok.pos));
+                        return;
+                    }
+                    break;
+                case TokenType::LBRACKET:
+                    this->advance();
+                    if (this->current_tok.type == TokenType::RBRACKET) {
+                        long_ops[0] = this->current_tok;
+                        if (this->peek().type == TokenType::EQ) {
+                            this->advance();
+                            long_ops[1] = this->current_tok;
+                            break;
+                        }
+                        long_ops[1] = Token(TokenType::EOFT, "N/A", op_tok.pos);
+                        break;
+                    } else {
+                        res.failure(new InvalidSyntaxError("QC-S095: Unsupported operator in operator method", op_tok.pos));
+                        return;
+                    }
+                default: res.failure(new InvalidSyntaxError("QC-S095: Unsupported operator in operator method", op_tok.pos)); return;
+                }
+                std::string op_name;
+                switch (op_tok.type) {
+                case TokenType::PLUS: op_name = "operator+"; break;
+                case TokenType::MINUS: op_name = "operator-"; break;
+                case TokenType::MUL: op_name = "operator*"; break;
+                case TokenType::DIV: op_name = "operator/"; break;
+                case TokenType::EQ_TO: op_name = "operator=="; break;
+                case TokenType::NOT_EQ: op_name = "operator!="; break;
+                case TokenType::EQ: op_name = "operator="; break;
+                case TokenType::NOT: op_name = "operator!"; break;
+                case TokenType::AND: op_name = "operator&&"; break;
+                case TokenType::OR: op_name = "operator||"; break;
+                case TokenType::MORE: op_name = "operator>"; break;
+                case TokenType::LESS: op_name = "operator<"; break;
+                case TokenType::PLUS_EQ: op_name = "operator+="; break;
+                case TokenType::MINUS_EQ: op_name = "operator-="; break;
+                case TokenType::MUL_EQ: op_name = "operator*="; break;
+                case TokenType::DIV_EQ: op_name = "operator/="; break;
+                case TokenType::MOD_EQ: op_name = "operator%="; break;
+                case TokenType::BIT_X_EQ: op_name = "operator$="; break;
+                case TokenType::BIT_A_EQ: op_name = "operator&="; break;
+                case TokenType::BIT_O_EQ: op_name = "operator|="; break;
+                case TokenType::LSH_EQ: op_name = "operator<<="; break;
+                case TokenType::RSH_EQ: op_name = "operator|>="; break;
+                case TokenType::LRSH_EQ: op_name = "operator:>="; break;
+                case TokenType::RROT_EQ: op_name = "operator|>>="; break;
+                case TokenType::LROT_EQ: op_name = "operator<<<="; break;
+                case TokenType::MORE_EQ: op_name = "operator>="; break;
+                case TokenType::LESS_EQ: op_name = "operator<="; break;
+                case TokenType::POWER: op_name = "operator#^"; break;
+                case TokenType::MOD: op_name = "operator%"; break;
+                case TokenType::XOR: op_name = "operator^"; break;
+                case TokenType::QNOT: op_name = "operator!!"; break;
+                case TokenType::QAND: op_name = "operator&&&"; break;
+                case TokenType::QOR: op_name = "operator|||"; break;
+                case TokenType::QXOR: op_name = "operator^^"; break;
+                case TokenType::COLLAPSE_OR: op_name = "operator|&|"; break;
+                case TokenType::COLLAPSE_AND: op_name = "operator&|&"; break;
+                case TokenType::LBRACKET: op_name = ((long_ops[1].type == TokenType::EQ) ? "operator[]=" : "operator[]"); break;
+                case TokenType::LPAREN: op_name = "operator()"; break;
+                case TokenType::INCREMENT: op_name = "operator++"; break;
+                case TokenType::DECREMENT: op_name = "operator--"; break;
+                case TokenType::BITWISE_NOT: op_name = "operator~"; break;
+                case TokenType::RSHIFT: op_name = "operator|>"; break;
+                case TokenType::LOGICAL_RSHIFT: op_name = "operator:>"; break;
+                case TokenType::R_ROT: op_name = "operator|>>"; break;
+                case TokenType::LSHIFT: op_name = "operator<<"; break;
+                case TokenType::L_ROT: op_name = "operator<<<"; break;
+                case TokenType::BITWISE_XOR: op_name = "operator$"; break;
+                case TokenType::PIPE: op_name = "operator|"; break;
+                case TokenType::AMPERSAND: op_name = "operator&"; break;
+                case TokenType::LBRACE: op_name = "operator{}"; break;
+                case TokenType::WRAP_MINUS: op_name = "operator-%"; break;
+                case TokenType::WRAP_PLUS: op_name = "operator+%"; break;
+                case TokenType::WRAP_MUL: op_name = "operator*%"; break;
+                case TokenType::WRAP_PLUS_EQ: op_name = "operator+%="; break;
+                case TokenType::WRAP_MINUS_EQ: op_name = "operator-%="; break;
+                case TokenType::WRAP_MUL_EQ: op_name = "operator*%="; break;
+                case TokenType::SAT_PLUS: op_name = "operator+|"; break;
+                case TokenType::SAT_MINUS: op_name = "operator-|"; break;
+                case TokenType::SAT_MUL: op_name = "operator*|"; break;
+                case TokenType::SAT_LSH: op_name = "operator<<|"; break;
+                case TokenType::SAT_PLUS_EQ: op_name = "operator+|="; break;
+                case TokenType::SAT_MINUS_EQ: op_name = "operator-|="; break;
+                case TokenType::SAT_MUL_EQ: op_name = "operator*|="; break;
+                case TokenType::SAT_LSH_EQ: op_name = "operator<<|="; break;
+                default: break;
+                }
+                name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
+                this->advance();
+            } else if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "roperator") {
+                this->advance();
+                Token op_tok = this->current_tok;
+                Token long_ops[2] = {};
+                switch (op_tok.type) {
+                case TokenType::MINUS:
+                case TokenType::DIV:
+                case TokenType::POWER:
+                case TokenType::MOD:
+                case TokenType::RSHIFT:
+                case TokenType::LOGICAL_RSHIFT:
+                case TokenType::R_ROT:
+                case TokenType::LSHIFT:
+                case TokenType::WRAP_MINUS:
+                case TokenType::SAT_MINUS:
+                case TokenType::SAT_LSH:
+                case TokenType::L_ROT: break;
+                default: res.failure(new InvalidSyntaxError("QC-S096: Unsupported operator in roperator method", op_tok.pos)); return;
+                }
+                std::string op_name;
+                switch (op_tok.type) {
+                case TokenType::MINUS: op_name = "roperator-"; break;
+                case TokenType::DIV: op_name = "roperator/"; break;
+                case TokenType::POWER: op_name = "roperator#^"; break;
+                case TokenType::MOD: op_name = "roperator%"; break;
+                case TokenType::RSHIFT: op_name = "roperator|>"; break;
+                case TokenType::LOGICAL_RSHIFT: op_name = "roperator:>"; break;
+                case TokenType::R_ROT: op_name = "roperator|>>"; break;
+                case TokenType::LSHIFT: op_name = "roperator<<"; break;
+                case TokenType::L_ROT: op_name = "roperator<<<"; break;
+                case TokenType::WRAP_MINUS: op_name = "roperator-%"; break;
+                case TokenType::SAT_MINUS: op_name = "roperator-|"; break;
+                case TokenType::SAT_LSH: op_name = "roperator<<|"; break;
+                default: break;
+                }
+                name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
+                this->advance();
+            } else {
+                res.failure(new InvalidSyntaxError("QC-T005: Expected method or field name after type(s)", this->current_tok.pos));
+                return;
+            }
+            std::vector<GenericType> genericsM;
+            parseGenerics(genericsM, res);
+            if (res.error) return;
+            if (this->current_tok.type == TokenType::LPAREN) {
+                ClassMethodInfo mi;
+                mi.name_tok = name_tok;
+                if (!info.baseClassName.empty()) {
+                    auto* base_ptr = find_type(base_type_name(baseName));
+                    if (base_ptr && base_ptr->kind == UserTypeKind::Class && base_ptr->is_final_class) {
+                        auto& baseInfo = *base_ptr;
+                        for (auto& bm : baseInfo.classMethods) {
+                            if (bm.name_tok.value == mi.name_tok.value && bm.is_final) {
+                                res.failure(new InvalidSyntaxError("QC-S097: Cannot override final method '" + mi.name_tok.value +
+                                                                       "' from base class '" + info.baseClassName + "'",
+                                                                   mi.name_tok.pos));
+                                return;
+                            }
+                        }
+                    }
+                }
+                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                if (std::holds_alternative<Error*>(m_pr)) return;
+                auto fn = std::get<FuncDefNode*>(m_pr);
+                mi.params.clear();
+                mi.params.reserve(fn->params.size());
+                for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
+                mi.return_types = fn->return_types;
+                mi.body = fn->body;
+                mi.is_constructor = false;
+                mi.is_final = is_final_method;
+                mi.access = access;
+                mi.is_volatile = is_volatile_method;
+                mi.generics = genericsM;
+                mi.is_static = is_static;
+                mi.is_virtual = is_virtual;
+                mi.is_header = fn->is_header;
+                mi.is_override = fn->is_override;
+                info.classMethods.push_back(mi);
+                continue;
+            }
+            if (type_list.size() != 1) {
+                res.failure(new InvalidSyntaxError("QC-T006: Class fields cannot have multiple types", name_tok.pos));
+                return;
+            }
+            std::string field_type = type_list[0].value;
+            while (this->current_tok.type == TokenType::LBRACKET) {
+                this->advance();
+                field_type += "[";
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    field_type += this->current_tok.value;
+                    this->advance();
+                }
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
+                    return;
+                }
+                field_type += "]";
+                this->advance();
+            }
+            AnyNode default_value = std::monostate{};
+            if (this->current_tok.type == TokenType::EQ) {
+                this->advance();
+                default_value = res.reg(this->text_unops());
+                if (res.error) return;
+            }
+            if (this->current_tok.type != TokenType::SEMICOLON) {
+                res.failure(new InvalidSyntaxError("QC-MS03: Expected ';' after field declaration", this->current_tok.pos));
+                return;
+            }
+            this->advance();
+
+            ClassField cf;
+            cf.name = name_tok.value;
+            cf.type = field_type;
+            cf.access = access;
+            cf.isStatic = is_static;
+            cf.defaultValue = default_value;
+            if (std::ranges::any_of(info.classFields, [&name_tok](const ClassField& thing) { return thing.name == name_tok.value; })) {
+                res.failure(new InvalidSyntaxError("QC-CS01: Duplicate field in class", this->current_tok.pos));
+                return;
+            }
+            info.classFields.push_back(cf);
+        }
+        if (has_vptr) {
+            ClassField vp;
+            vp.name = "__vptr";
+            vp.type = (currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value) + "*";
+            vp.access = "public";
+            info.classFields.push_back(vp);
+            info.classFields.insert(info.classFields.begin(), vp);
+        }
+        currentNamespace = saved_current_namespace;
+        namespaceStack.pop_back();
+        info.has_vptr = has_vptr;
+        if (this->current_tok.type != TokenType::RBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S098: Expected '}' at end of class", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        if (this->current_tok.type == TokenType::SEMICOLON) { this->advance(); }
+        full_key = currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value;
+        user_types[base_type_name(full_key)] = info;
+        this->current_generics = saved_generics;
+        return;
+    }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "union") {
+        this->advance();
+
+        if (this->current_tok.type != TokenType::IDENTIFIER) {
+            res.failure(new InvalidSyntaxError("QC-S065: Expected union name", this->current_tok.pos));
+            return;
+        }
+        Token union_name = this->current_tok;
+        this->advance();
+        std::vector<GenericType> generics;
+        parseGenerics(generics, res);
+        if (res.error) return;
+        auto saved_generics = this->current_generics;
+        if (this->current_tok.type == TokenType::SEMICOLON) {
+            this->advance();
+            UserTypeInfo tempInfo;
+            tempInfo.kind = UserTypeKind::RawUnion;
+            tempInfo.pos = union_name.pos;
+            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+            std::string full_key = currentNamespace.empty() ? union_name.value : currentNamespace + "::" + union_name.value;
+            user_types[full_key] = tempInfo;
+            return;
+        }
+        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
+        if (this->current_tok.type != TokenType::LBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after union name", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+
+        std::vector<StructField> fields;
+        namespaceStack.push_back(union_name.value);
+        std::string saved_current_namespace = currentNamespace;
+        if (currentNamespace.empty()) {
+            currentNamespace = union_name.value;
+        } else {
+            currentNamespace += "::" + union_name.value;
+        }
+        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
+            if (this->current_tok.type == TokenType::KEYWORD &&
+                (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
+                 this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
+                 this->current_tok.value == "enum")) {
+                parse_user_type(res);
+                if (res.error) return;
+                continue;
+            }
+            std::string field_type;
+            if (this->current_tok.type == TokenType::IDENTIFIER) {
+                field_type = parseTypeString();
+            } else if (this->current_tok.type == TokenType::KEYWORD) {
+                field_type = parseTypeString();
+            } else {
+                res.failure(new InvalidSyntaxError("QC-S071: Expected field type in union", this->current_tok.pos));
+                return;
+            }
+
+            if (this->current_tok.type != TokenType::IDENTIFIER) {
+                res.failure(new InvalidSyntaxError("QC-S072: Expected field name in union", this->current_tok.pos));
+                return;
+            }
+            Token field_name = this->current_tok;
+            this->advance();
+
+            int array_dims = 0;
+            while (this->current_tok.type == TokenType::LBRACKET) {
+                this->advance();
+                if (this->current_tok.type == TokenType::INT) { this->advance(); }
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
+                    return;
+                }
+                this->advance();
+                array_dims++;
+            }
+
+            for (int i = 0; i < array_dims; ++i) field_type += "[]";
+
+            if (this->current_tok.type != TokenType::SEMICOLON) {
+                res.failure(new MissingSemicolonError(this->current_tok.pos));
+                return;
+            }
+            this->advance();
+            if (std::ranges::any_of(fields, [&field_name](const StructField& thing) { return thing.name == field_name.value; })) {
+                res.failure(new InvalidSyntaxError("QC-UN01: Duplicate field in union", this->current_tok.pos));
+                return;
+            }
+            fields.push_back({field_name.value, field_type});
+        }
+        currentNamespace = saved_current_namespace;
+        namespaceStack.pop_back();
+        if (this->current_tok.type != TokenType::RBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S073: Expected '}' at end of union", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        std::string full_key = currentNamespace.empty() ? union_name.value : currentNamespace + "::" + union_name.value;
+        if (this->current_tok.type == TokenType::SEMICOLON) { this->advance(); }
+
+        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+        info.kind = UserTypeKind::RawUnion;
+        info.fields = fields;
+        info.pos = union_name.pos;
+        info.generics = generics;
+        info.namespace_path = currentNamespace;
+        user_types[base_type_name(full_key)] = info;
+        this->current_generics = std::move(saved_generics);
+        return;
+    }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "struct") {
+        this->advance();
+
+        if (this->current_tok.type != TokenType::IDENTIFIER) {
+            res.failure(new InvalidSyntaxError("QC-S065: Expected struct name", this->current_tok.pos));
+            return;
+        }
+        Token struct_name = this->current_tok;
+        this->advance();
+        std::vector<GenericType> generics;
+        parseGenerics(generics, res);
+        if (res.error) return;
+        auto saved_generics = this->current_generics;
+        if (this->current_tok.type == TokenType::SEMICOLON) {
+            this->advance();
+            UserTypeInfo tempInfo;
+            tempInfo.kind = UserTypeKind::Struct;
+            tempInfo.pos = struct_name.pos;
+            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+            std::string full_key = currentNamespace.empty() ? struct_name.value : currentNamespace + "::" + struct_name.value;
+            user_types[full_key] = tempInfo;
+            return;
+        }
+        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
+        if (this->current_tok.type != TokenType::LBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after struct name", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+
+        std::vector<StructField> fields;
+        namespaceStack.push_back(struct_name.value);
+        std::string saved_current_namespace = currentNamespace;
+        if (currentNamespace.empty()) {
+            currentNamespace = struct_name.value;
+        } else {
+            currentNamespace += "::" + struct_name.value;
+        }
+        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
+            if (this->current_tok.type == TokenType::KEYWORD &&
+                (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
+                 this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
+                 this->current_tok.value == "enum")) {
+                parse_user_type(res);
+                if (res.error) return;
+                continue;
+            }
+            std::string field_type;
+            if (this->current_tok.type == TokenType::IDENTIFIER) {
+                field_type = parseTypeString();
+            } else if (this->current_tok.type == TokenType::KEYWORD) {
+                field_type = parseTypeString();
+            } else {
+                res.failure(new InvalidSyntaxError("QC-S071: Expected field type in struct", this->current_tok.pos));
+                return;
+            }
+
+            if (this->current_tok.type != TokenType::IDENTIFIER) {
+                res.failure(new InvalidSyntaxError("QC-S072: Expected field name in struct", this->current_tok.pos));
+                return;
+            }
+            Token field_name = this->current_tok;
+            this->advance();
+
+            int array_dims = 0;
+            while (this->current_tok.type == TokenType::LBRACKET) {
+                this->advance();
+                if (this->current_tok.type == TokenType::INT) { this->advance(); }
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
+                    return;
+                }
+                this->advance();
+                array_dims++;
+            }
+
+            for (int i = 0; i < array_dims; ++i) field_type += "[]";
+            AnyNode default_value = std::monostate{};
+            if (this->current_tok.type == TokenType::EQ) {
+                this->advance();
+                default_value = res.reg(this->text_unops());
+                if (res.error) return;
+            }
+            if (this->current_tok.type != TokenType::SEMICOLON) {
+                res.failure(new MissingSemicolonError(this->current_tok.pos));
+                return;
+            }
+            this->advance();
+            if (std::ranges::any_of(fields, [&](const StructField& thing) { return thing.name == field_name.value; })) {
+                res.failure(new InvalidSyntaxError("QC-ST01: Duplicate field in struct", this->current_tok.pos));
+                return;
+            }
+            fields.push_back({field_name.value, field_type, default_value});
+        }
+        currentNamespace = saved_current_namespace;
+        namespaceStack.pop_back();
+        if (this->current_tok.type != TokenType::RBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S073: Expected '}' at end of struct", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        std::string full_key = currentNamespace.empty() ? struct_name.value : currentNamespace + "::" + struct_name.value;
+        if (this->current_tok.type == TokenType::SEMICOLON) { this->advance(); }
+
+        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+        info.kind = UserTypeKind::Struct;
+        info.fields = fields;
+        info.pos = struct_name.pos;
+        info.generics = generics;
+        info.namespace_path = currentNamespace;
+        user_types[base_type_name(full_key)] = info;
+        this->current_generics = std::move(saved_generics);
+        return;
+    }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "type") {
+        this->advance();
+
+        if (this->current_tok.type != TokenType::IDENTIFIER) {
+            res.failure(new InvalidSyntaxError("QC-S074: Expected type name after 'type'", this->current_tok.pos));
+            return;
+        }
+
+        Token type_name = this->current_tok;
+        this->advance();
+        std::vector<GenericType> generics;
+        parseGenerics(generics, res);
+        if (res.error) return;
+        auto saved_generics = this->current_generics;
+        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
+        if (this->current_tok.type != TokenType::EQ) {
+            res.failure(new InvalidSyntaxError("QC-S075: Expected '=' after type name '" + type_name.value + "'", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+
+        auto parse_type_atom = [this, &res]() -> UnionMember {
+            std::string type_str = parseTypeString();
+            int array_dims = 0;
+            while (this->current_tok.type == TokenType::LBRACKET) {
+                this->advance();
+                if (this->current_tok.type == TokenType::INT) { this->advance(); }
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
+                    return UnionMember{""};
+                }
+                this->advance();
+                array_dims++;
+            }
+            for (int i = 0; i < array_dims; ++i) { type_str += "[]"; }
+            return UnionMember{type_str};
+        };
+        auto is_type_or_literal_token = [&](TokenType tt) {
+            return tt == TokenType::STRING || tt == TokenType::IDENTIFIER || tt == TokenType::KEYWORD || tt == TokenType::INT ||
+                   tt == TokenType::NIBBLE || tt == TokenType::FLOAT || tt == TokenType::DOUBLE || tt == TokenType::ADDR_T || tt == TokenType::BOOL ||
+                   tt == TokenType::QBOOL || tt == TokenType::CHAR || tt == TokenType::LONG_INT || tt == TokenType::SHORT_INT ||
+                   tt == TokenType::LONG_DOUBLE || tt == TokenType::BYTE || tt == TokenType::LPAREN || tt == TokenType::AI64U_T ||
+                   tt == TokenType::AI64_T || tt == TokenType::I32U_T || tt == TokenType::I16U_T;
+        };
+        if (!is_type_or_literal_token(this->current_tok.type)) {
+            res.failure(new InvalidSyntaxError("QC-S076: Expected type or literal in type alias", this->current_tok.pos));
+            return;
+        }
+        std::vector<UnionMember> members;
+        members.push_back(parse_type_atom());
+        while (this->current_tok.type == TokenType::PIPE) {
+            this->advance();
+            if (!is_type_or_literal_token(this->current_tok.type)) {
+                res.failure(new InvalidSyntaxError("QC-S077: Expected type or literal after '|' in type alias", this->current_tok.pos));
+                return;
+            }
+            Token t = this->current_tok;
+            members.push_back(parse_type_atom());
+        }
+        if (this->current_tok.type != TokenType::SEMICOLON) {
+            res.failure(new MissingSemicolonError(this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        std::string full_key = currentNamespace.empty() ? type_name.value : currentNamespace + "::" + type_name.value;
+
+        if (members.size() == 1) {
+            info.kind = UserTypeKind::Alias;
+            info.aliasTarget = members[0].type;
+        } else {
+            info.kind = UserTypeKind::Union;
+            info.members = members;
+        }
+        info.pos = type_name.pos;
+        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+        info.namespace_path = currentNamespace;
+        info.generics = generics;
+        user_types[base_type_name(full_key)] = info;
+        this->current_generics = std::move(saved_generics);
+        return;
+    }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "enum") {
+        this->advance();
+        if (this->current_tok.type != TokenType::IDENTIFIER) {
+            res.failure(new InvalidSyntaxError("QC-S080: Expected enum name", this->current_tok.pos));
+            return;
+        }
+        Token enum_name = this->current_tok;
+        std::string enum_type = "int";
+        this->advance();
+        std::vector<GenericType> generics;
+        parseGenerics(generics, res);
+        if (res.error) return;
+        auto saved_generics = this->current_generics;
+        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
+        if (this->current_tok.type == TokenType::COLON) {
+            this->advance();
+            if (!is_primint_type(this->current_tok)) {
+                res.failure(new InvalidSyntaxError("QC-S277: Expected a numeric new type to follow ':' in enum declaration", this->current_tok.pos));
+                return;
+            }
+            enum_type = this->current_tok.value;
+        }
+        if (this->current_tok.type != TokenType::LBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after enum name", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        std::vector<UnionMember> members;
+        std::vector<EnumEntry> entries;
+        uint64_t counter = 0;
+        bool is_signed_type = enum_type.contains("int") || enum_type == "ai64_t";
+        bool can_auto = true;
+        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
+            if (this->current_tok.type != TokenType::IDENTIFIER) {
+                res.failure(new InvalidSyntaxError("QC-S081: Expected enum member name", this->current_tok.pos));
+                return;
+            }
+            Token member_name = this->current_tok;
+            std::string value = "";
+            this->advance();
+            std::vector<std::string> tags;
+            if (this->current_tok.type == TokenType::LPAREN) {
+                while (this->current_tok.type != TokenType::RPAREN && this->current_tok.type != TokenType::EOFT) {
+                    this->advance();
+                    tags.push_back(this->parseTypeString());
+                }
+                if (this->current_tok.type == TokenType::EOFT) {
+                    res.failure(new InvalidSyntaxError("QC-EM02: Unexpected EOF", this->current_tok.pos));
+                    return;
+                }
+                this->advance();
+            }
+            if (this->current_tok.type != TokenType::EQ) {
+                if (!can_auto) {
+                    res.failure(new InvalidSyntaxError("QC-EM01: Enums may not use implicit value increment after explicit value increment",
+                                                       this->current_tok.pos));
+                    return;
+                }
+                if (is_signed_type) {
+                    value = std::to_string(static_cast<int64_t>(counter));
+                } else {
+                    value = std::to_string(counter);
+                }
+                counter++;
+            } else {
+                this->advance();
+                std::string sign = "";
+                if (this->current_tok.type == TokenType::MINUS) {
+                    sign = "-";
+                    this->advance();
+                }
+                value = sign + this->current_tok.value;
+                can_auto = false;
+                this->advance();
+            }
+            entries.push_back(EnumEntry{member_name.value, value, tags});
+            if (this->current_tok.type != TokenType::SEMICOLON) {
+                res.failure(new InvalidSyntaxError("QC-S083: Expected ';' after enum member", this->current_tok.pos));
+                return;
+            }
+            this->advance();
+        }
+        if (this->current_tok.type != TokenType::RBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S084: Expected '}' at end of enum", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        if (this->current_tok.type == TokenType::SEMICOLON) this->advance();
+        std::string full_key = currentNamespace.empty() ? enum_name.value : currentNamespace + "::" + enum_name.value;
+
+        info.pos = enum_name.pos;
+        info.enumType = enum_type;
+        info.kind = UserTypeKind::Enum;
+        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+        info.enumEntries = entries;
+        info.namespace_path = currentNamespace;
+        info.generics = generics;
+        user_types[base_type_name(full_key)] = info;
+        this->current_generics = std::move(saved_generics);
+        return;
+    }
+}
 Prs Parser::statement() {
     ParseResult res;
     Token tok = this->current_tok;
@@ -3767,649 +4815,6 @@ Prs Parser::statement() {
         this->advance();
         return res.success(new UnreachableNode(tok));
     }
-    bool is_abstract_class = false;
-    bool is_final_class = false;
-    if (tok.type == TokenType::KEYWORD && tok.value == "abstract") {
-        this->advance();
-        if (this->current_tok.type != TokenType::KEYWORD || this->current_tok.value != "class") {
-            res.failure(new InvalidSyntaxError("QC-S078: Expected 'class' after 'abstract'", this->current_tok.pos));
-            return res.to_prs();
-        }
-        is_abstract_class = true;
-        tok = this->current_tok;
-    }
-    if (tok.type == TokenType::KEYWORD && tok.value == "final") {
-        this->advance();
-        if (this->current_tok.type != TokenType::KEYWORD || this->current_tok.value != "class") {
-            res.failure(new InvalidSyntaxError("QC-S079: Expected 'class' after 'final'", this->current_tok.pos));
-            return res.to_prs();
-        }
-        is_final_class = true;
-        tok = this->current_tok;
-    }
-    if (tok.type == TokenType::KEYWORD && tok.value == "class") {
-        this->advance();
-        if (this->current_tok.type != TokenType::IDENTIFIER) {
-            res.failure(new InvalidSyntaxError("QC-S086: Expected class name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        Token class_name = this->current_tok;
-        this->advance();
-        std::vector<GenericType> generics;
-        parseGenerics(generics, res);
-        if (res.error) return res.to_prs();
-        auto saved_generics = this->current_generics;
-        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
-        std::string baseName = "";
-        bool has_vptr = false;
-        if (this->current_tok.type == TokenType::COLON) {
-            this->advance();
-            if (this->current_tok.type != TokenType::IDENTIFIER) {
-                res.failure(new InvalidSyntaxError("QC-S088: Expected base class name after ':'", this->current_tok.pos));
-                return res.to_prs();
-            }
-            baseName = this->current_tok.value;
-            this->advance();
-            if (this->current_tok.type == TokenType::LESS) {
-                baseName += "<";
-                this->advance();
-                int angleDepth = 1;
-                while (angleDepth > 0) {
-                    if (this->current_tok.type == TokenType::LESS) {
-                        angleDepth++;
-                        baseName += "<";
-                        this->advance();
-                    } else if (this->current_tok.type == TokenType::MORE) {
-                        angleDepth--;
-                        baseName += ">";
-                        if (angleDepth == 0) {
-                            this->advance();
-                            break;
-                        }
-                        this->advance();
-                    } else if (this->current_tok.type == TokenType::COMMA) {
-                        baseName += ",";
-                        this->advance();
-                    } else if (this->current_tok.type == TokenType::IDENTIFIER || this->current_tok.type == TokenType::KEYWORD) {
-                        baseName += parseTypeString();
-                    } else {
-                        res.failure(
-                            new InvalidSyntaxError("QC-G005: Unexpected token inside base class generic argument list", this->current_tok.pos));
-                        return res.to_prs();
-                    }
-                }
-            }
-        }
-        if (!baseName.empty()) {
-            auto* base_ptr = find_type(base_type_name(baseName));
-            if (base_ptr && base_ptr->kind == UserTypeKind::Class && base_ptr->is_final_class) {
-                res.failure(new InvalidSyntaxError("QC-S089: Cannot inherit from final class '" + base_type_name(baseName) + "'", class_name.pos));
-                return res.to_prs();
-            }
-            if (base_ptr) has_vptr = base_ptr->has_vptr;
-        }
-        if (this->current_tok.type == TokenType::SEMICOLON) {
-            this->advance();
-            UserTypeInfo tempInfo;
-            tempInfo.generics = generics;
-            tempInfo.baseClassName = baseName;
-            tempInfo.is_final_class = is_final_class;
-            tempInfo.kind = UserTypeKind::Class;
-            tempInfo.pos = class_name.pos;
-            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-            std::string full_key = currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value;
-            user_types[full_key] = tempInfo;
-            this->current_generics = saved_generics;
-            return res.success(std::monostate{});
-        }
-        if (this->current_tok.type != TokenType::LBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after class name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        UserTypeInfo dummy;
-        UserTypeInfo info;
-        dummy.baseClassName = baseName;
-        dummy.is_final_class = is_final_class;
-        dummy.kind = UserTypeKind::Class;
-        info.baseClassName = baseName;
-        info.is_final_class = is_final_class;
-        info.kind = UserTypeKind::Class;
-        info.pos = class_name.pos;
-        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-        dummy.is_abstract_class = is_abstract_class;
-        info.is_abstract_class = is_abstract_class;
-        std::string full_key = currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value;
-        dummy.generics = generics;
-        info.generics = generics;
-        dummy.namespace_path = currentNamespace;
-        info.namespace_path = currentNamespace;
-        user_types[base_type_name(full_key)] = dummy;
-        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
-
-            std::string access = "public";
-            bool is_final_method = false;
-            bool is_volatile_method = false;
-            bool is_static = false;
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "final") {
-                is_final_method = true;
-                this->advance();
-            }
-            if (this->current_tok.type == TokenType::KEYWORD &&
-                (this->current_tok.value == "public" || this->current_tok.value == "private" || this->current_tok.value == "protected")) {
-                access = this->current_tok.value;
-                this->advance();
-            }
-            bool is_virtual = false;
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "virtual") {
-                is_virtual = true;
-                this->advance();
-                has_vptr = true;
-            }
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "static") {
-                is_static = true;
-                this->advance();
-            }
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "final") {
-                is_final_method = true;
-                this->advance();
-            }
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "volatile") {
-                is_volatile_method = true;
-                this->advance();
-            }
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "friend") {
-                this->advance();
-                info.friendClasses.push_back(parseTypeString());
-                if (this->current_tok.type != TokenType::SEMICOLON) {
-                    res.failure(new InvalidSyntaxError("QC-MS01: expected ; after friend class name", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                this->advance();
-                continue;
-            }
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "friendly") {
-                this->advance();
-                info.friendlyClasses.push_back(parseTypeString());
-                if (this->current_tok.type != TokenType::SEMICOLON) {
-                    res.failure(new InvalidSyntaxError("QC-MS02: expected ; after friendly class name", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                this->advance();
-                continue;
-            }
-            std::vector<Token> modifiers;
-            if (this->current_tok.type == TokenType::IDENTIFIER && user_types.find(this->current_tok.value) != user_types.end() &&
-                user_types[this->current_tok.value].kind == UserTypeKind::Modifier) {
-                modifiers.push_back(this->current_tok);
-                this->advance();
-            }
-            if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value == class_name.value) {
-
-                if (is_abstract_class) {
-                    res.failure(
-                        new InvalidSyntaxError("QC-S090: Cannot make constructor on abstract class '" + class_name.value + "'", class_name.pos));
-                    return res.to_prs();
-                }
-
-                Token next_tok;
-                if (index + 1 < tokens.size()) {
-                    next_tok = tokens[index + 1];
-                } else {
-                    next_tok = Token(TokenType::EOFT, "", this->current_tok.pos);
-                }
-                std::vector<GenericType> genericsM;
-                Token ctor_name = this->current_tok;
-                size_t oldPos = this->index;
-                parseGenerics(genericsM, res);
-                if (res.error) return res.to_prs();
-                next_tok = peek();
-                if (next_tok.type == TokenType::LPAREN) {
-                    this->advance();
-                    if (this->current_tok.type != TokenType::LPAREN) {
-                        res.failure(new InvalidSyntaxError("QC-S091: Expected '(' after constructor name", this->current_tok.pos));
-                        return res.to_prs();
-                    }
-
-                    ParseResult res;
-                    std::vector<GenericType> old_generics = this->current_generics;
-                    this->current_generics.insert(this->current_generics.end(), genericsM.begin(), genericsM.end());
-                    this->advance();
-                    std::vector<Parameter> params;
-                    if (this->current_tok.type != TokenType::RPAREN) {
-                        while (true) {
-                            params.push_back(this->parse_parameter());
-                            if (params.back().type.type == TokenType::VARADIC) { break; }
-                            if (this->current_tok.type == TokenType::COMMA) {
-                                this->advance();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    if (this->current_tok.type != TokenType::RPAREN) {
-                        res.failure(new InvalidSyntaxError("QC-S064: Expected ')' after parameters", this->current_tok.pos));
-                        return res.to_prs();
-                    }
-                    this->advance();
-                    ClassMethodInfo mi;
-                    if (this->current_tok.type == TokenType::COLON) {
-                        this->advance();
-                        Token tok = this->current_tok;
-                        tok.value = this->parseTypeString();
-                        AnyNode node = res.reg(this->call(new VarAccessNode(tok)));
-                        if (res.error) return res.to_prs();
-                        mi.parentConstructorCall = *std::get_if<CallNode*>(&node);
-                    }
-                    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "explicit") {
-                        mi.is_explicit = true;
-                        this->advance();
-                    }
-                    if (this->current_tok.type == TokenType::SEMICOLON) {
-                        this->advance();
-                        this->current_generics = old_generics;
-                        mi.name_tok = ctor_name;
-                        mi.params.clear();
-                        mi.params = params;
-                        mi.return_types = {};
-                        mi.body = nullptr;
-                        mi.is_constructor = true;
-                        mi.access = access;
-                        mi.modifiers = modifiers;
-                        mi.is_volatile = is_volatile_method;
-                        mi.generics = genericsM;
-                        mi.is_header = true;
-                        info.classMethods.push_back(mi);
-                        continue;
-                    }
-                    if (this->current_tok.type != TokenType::LBRACE) {
-                        res.failure(new InvalidSyntaxError("QC-S003: Expected '{' to start constructor body", this->current_tok.pos));
-                        return res.to_prs();
-                    }
-                    this->advance();
-                    std::vector<AnyNode> body_stmts;
-                    while (true) {
-                        if (this->current_tok.type == TokenType::RBRACE) break;
-                        if (this->current_tok.type == TokenType::EOFT) {
-                            res.failure(new InvalidSyntaxError("QC-S092: Unexpected end of file in constructor body", this->current_tok.pos));
-                            return res.to_prs();
-                        }
-                        Prs st = this->statement();
-                        if (std::holds_alternative<Error*>(st)) {
-                            res.failure(std::get<Error*>(st));
-                            return res.to_prs();
-                        }
-                        if (!is_statement_node(st)) { continue; }
-                        AnyNode node = to_any_node(st);
-                        if (std::holds_alternative<std::monostate>(node)) { continue; }
-                        body_stmts.push_back(node);
-                    }
-                    if (this->current_tok.type != TokenType::RBRACE) {
-                        res.failure(new InvalidSyntaxError("QC-S093: Expected '}' to end constructor body", this->current_tok.pos));
-                        return res.to_prs();
-                    }
-                    auto body = new StatementsNode(body_stmts, true);
-                    this->advance();
-                    this->current_generics = old_generics;
-                    mi.name_tok = ctor_name;
-                    mi.params.clear();
-                    mi.params = params;
-                    mi.return_types = {};
-                    mi.body = body;
-                    mi.is_constructor = true;
-                    mi.access = access;
-                    mi.modifiers = modifiers;
-                    mi.is_volatile = is_volatile_method;
-                    mi.generics = genericsM;
-                    info.classMethods.push_back(mi);
-                    continue;
-                } else {
-                    this->index = oldPos;
-                    this->current_tok = peek(0);
-                }
-            }
-            if (this->current_tok.type != TokenType::KEYWORD && this->current_tok.type != TokenType::IDENTIFIER &&
-                this->current_tok.type != TokenType::LPAREN) {
-                res.failure(new InvalidSyntaxError("QC-T004: Expected type or constructor in class body", this->current_tok.pos));
-                return res.to_prs();
-            }
-
-            std::vector<Token> type_list;
-
-            auto parse_one_type_into = [&](Token& out_tok) -> bool {
-                std::string field_type = parseTypeString();
-                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
-                return true;
-            };
-            {
-                Token t;
-                if (!parse_one_type_into(t)) return res.to_prs();
-                type_list.push_back(t);
-            }
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Token t;
-                if (!parse_one_type_into(t)) return res.to_prs();
-                type_list.push_back(t);
-            }
-            Token name_tok;
-            if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value != "operator") {
-                name_tok = this->current_tok;
-                this->advance();
-            } else if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "operator") {
-                this->advance();
-                Token op_tok = this->current_tok;
-                Token long_ops[2] = {};
-                switch (op_tok.type) {
-                case TokenType::PLUS:
-                case TokenType::MINUS:
-                case TokenType::MUL:
-                case TokenType::DIV:
-                case TokenType::EQ_TO:
-                case TokenType::NOT_EQ:
-                case TokenType::EQ:
-                case TokenType::NOT:
-                case TokenType::AND:
-                case TokenType::OR:
-                case TokenType::MORE:
-                case TokenType::LESS:
-                case TokenType::MORE_EQ:
-                case TokenType::LESS_EQ:
-                case TokenType::POWER:
-                case TokenType::MOD:
-                case TokenType::XOR:
-                case TokenType::QNOT:
-                case TokenType::QAND:
-                case TokenType::QOR:
-                case TokenType::QXOR:
-                case TokenType::INCREMENT:
-                case TokenType::DECREMENT:
-                case TokenType::BITWISE_NOT:
-                case TokenType::RSHIFT:
-                case TokenType::LOGICAL_RSHIFT:
-                case TokenType::R_ROT:
-                case TokenType::LSHIFT:
-                case TokenType::L_ROT:
-                case TokenType::BITWISE_XOR:
-                case TokenType::PIPE:
-                case TokenType::AMPERSAND:
-                case TokenType::COLLAPSE_OR:
-                case TokenType::PLUS_EQ:
-                case TokenType::MINUS_EQ:
-                case TokenType::MUL_EQ:
-                case TokenType::DIV_EQ:
-                case TokenType::MOD_EQ:
-                case TokenType::BIT_X_EQ:
-                case TokenType::BIT_A_EQ:
-                case TokenType::BIT_O_EQ:
-                case TokenType::LSH_EQ:
-                case TokenType::RSH_EQ:
-                case TokenType::LRSH_EQ:
-                case TokenType::RROT_EQ:
-                case TokenType::LROT_EQ:
-                case TokenType::WRAP_MINUS:
-                case TokenType::WRAP_PLUS:
-                case TokenType::WRAP_MUL:
-                case TokenType::WRAP_PLUS_EQ:
-                case TokenType::WRAP_MINUS_EQ:
-                case TokenType::WRAP_MUL_EQ:
-                case TokenType::SAT_PLUS:
-                case TokenType::SAT_MINUS:
-                case TokenType::SAT_MUL:
-                case TokenType::SAT_LSH:
-                case TokenType::SAT_PLUS_EQ:
-                case TokenType::SAT_MINUS_EQ:
-                case TokenType::SAT_MUL_EQ:
-                case TokenType::SAT_LSH_EQ:
-                case TokenType::COLLAPSE_AND: break;
-                case TokenType::LBRACE:
-                    this->advance();
-                    if (this->current_tok.type != TokenType::RBRACE) {
-                        res.failure(new InvalidSyntaxError("QC-S094: expected closing brace in operator{}", op_tok.pos));
-                        return res.to_prs();
-                    }
-                    break;
-                case TokenType::LPAREN:
-                    this->advance();
-                    if (this->current_tok.type != TokenType::RPAREN) {
-                        res.failure(new InvalidSyntaxError("QC-S094: expected closing paren in operator()", op_tok.pos));
-                        return res.to_prs();
-                    }
-                    break;
-                case TokenType::LBRACKET:
-                    this->advance();
-                    if (this->current_tok.type == TokenType::RBRACKET) {
-                        long_ops[0] = this->current_tok;
-                        if (this->peek().type == TokenType::EQ) {
-                            this->advance();
-                            long_ops[1] = this->current_tok;
-                            break;
-                        }
-                        long_ops[1] = Token(TokenType::EOFT, "N/A", op_tok.pos);
-                        break;
-                    } else {
-                        res.failure(new InvalidSyntaxError("QC-S095: Unsupported operator in operator method", op_tok.pos));
-                        return res.to_prs();
-                    }
-                default: res.failure(new InvalidSyntaxError("QC-S095: Unsupported operator in operator method", op_tok.pos)); return res.to_prs();
-                }
-                std::string op_name;
-                switch (op_tok.type) {
-                case TokenType::PLUS: op_name = "operator+"; break;
-                case TokenType::MINUS: op_name = "operator-"; break;
-                case TokenType::MUL: op_name = "operator*"; break;
-                case TokenType::DIV: op_name = "operator/"; break;
-                case TokenType::EQ_TO: op_name = "operator=="; break;
-                case TokenType::NOT_EQ: op_name = "operator!="; break;
-                case TokenType::EQ: op_name = "operator="; break;
-                case TokenType::NOT: op_name = "operator!"; break;
-                case TokenType::AND: op_name = "operator&&"; break;
-                case TokenType::OR: op_name = "operator||"; break;
-                case TokenType::MORE: op_name = "operator>"; break;
-                case TokenType::LESS: op_name = "operator<"; break;
-                case TokenType::PLUS_EQ: op_name = "operator+="; break;
-                case TokenType::MINUS_EQ: op_name = "operator-="; break;
-                case TokenType::MUL_EQ: op_name = "operator*="; break;
-                case TokenType::DIV_EQ: op_name = "operator/="; break;
-                case TokenType::MOD_EQ: op_name = "operator%="; break;
-                case TokenType::BIT_X_EQ: op_name = "operator$="; break;
-                case TokenType::BIT_A_EQ: op_name = "operator&="; break;
-                case TokenType::BIT_O_EQ: op_name = "operator|="; break;
-                case TokenType::LSH_EQ: op_name = "operator<<="; break;
-                case TokenType::RSH_EQ: op_name = "operator|>="; break;
-                case TokenType::LRSH_EQ: op_name = "operator:>="; break;
-                case TokenType::RROT_EQ: op_name = "operator|>>="; break;
-                case TokenType::LROT_EQ: op_name = "operator<<<="; break;
-                case TokenType::MORE_EQ: op_name = "operator>="; break;
-                case TokenType::LESS_EQ: op_name = "operator<="; break;
-                case TokenType::POWER: op_name = "operator#^"; break;
-                case TokenType::MOD: op_name = "operator%"; break;
-                case TokenType::XOR: op_name = "operator^"; break;
-                case TokenType::QNOT: op_name = "operator!!"; break;
-                case TokenType::QAND: op_name = "operator&&&"; break;
-                case TokenType::QOR: op_name = "operator|||"; break;
-                case TokenType::QXOR: op_name = "operator^^"; break;
-                case TokenType::COLLAPSE_OR: op_name = "operator|&|"; break;
-                case TokenType::COLLAPSE_AND: op_name = "operator&|&"; break;
-                case TokenType::LBRACKET: op_name = ((long_ops[1].type == TokenType::EQ) ? "operator[]=" : "operator[]"); break;
-                case TokenType::LPAREN: op_name = "operator()"; break;
-                case TokenType::INCREMENT: op_name = "operator++"; break;
-                case TokenType::DECREMENT: op_name = "operator--"; break;
-                case TokenType::BITWISE_NOT: op_name = "operator~"; break;
-                case TokenType::RSHIFT: op_name = "operator|>"; break;
-                case TokenType::LOGICAL_RSHIFT: op_name = "operator:>"; break;
-                case TokenType::R_ROT: op_name = "operator|>>"; break;
-                case TokenType::LSHIFT: op_name = "operator<<"; break;
-                case TokenType::L_ROT: op_name = "operator<<<"; break;
-                case TokenType::BITWISE_XOR: op_name = "operator$"; break;
-                case TokenType::PIPE: op_name = "operator|"; break;
-                case TokenType::AMPERSAND: op_name = "operator&"; break;
-                case TokenType::LBRACE: op_name = "operator{}"; break;
-                case TokenType::WRAP_MINUS: op_name = "operator-%"; break;
-                case TokenType::WRAP_PLUS: op_name = "operator+%"; break;
-                case TokenType::WRAP_MUL: op_name = "operator*%"; break;
-                case TokenType::WRAP_PLUS_EQ: op_name = "operator+%="; break;
-                case TokenType::WRAP_MINUS_EQ: op_name = "operator-%="; break;
-                case TokenType::WRAP_MUL_EQ: op_name = "operator*%="; break;
-                case TokenType::SAT_PLUS: op_name = "operator+|"; break;
-                case TokenType::SAT_MINUS: op_name = "operator-|"; break;
-                case TokenType::SAT_MUL: op_name = "operator*|"; break;
-                case TokenType::SAT_LSH: op_name = "operator<<|"; break;
-                case TokenType::SAT_PLUS_EQ: op_name = "operator+|="; break;
-                case TokenType::SAT_MINUS_EQ: op_name = "operator-|="; break;
-                case TokenType::SAT_MUL_EQ: op_name = "operator*|="; break;
-                case TokenType::SAT_LSH_EQ: op_name = "operator<<|="; break;
-                default: break;
-                }
-                name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
-                this->advance();
-            } else if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "roperator") {
-                this->advance();
-                Token op_tok = this->current_tok;
-                Token long_ops[2] = {};
-                switch (op_tok.type) {
-                case TokenType::MINUS:
-                case TokenType::DIV:
-                case TokenType::POWER:
-                case TokenType::MOD:
-                case TokenType::RSHIFT:
-                case TokenType::LOGICAL_RSHIFT:
-                case TokenType::R_ROT:
-                case TokenType::LSHIFT:
-                case TokenType::WRAP_MINUS:
-                case TokenType::SAT_MINUS:
-                case TokenType::SAT_LSH:
-                case TokenType::L_ROT: break;
-                default: res.failure(new InvalidSyntaxError("QC-S096: Unsupported operator in roperator method", op_tok.pos)); return res.to_prs();
-                }
-                std::string op_name;
-                switch (op_tok.type) {
-                case TokenType::MINUS: op_name = "roperator-"; break;
-                case TokenType::DIV: op_name = "roperator/"; break;
-                case TokenType::POWER: op_name = "roperator#^"; break;
-                case TokenType::MOD: op_name = "roperator%"; break;
-                case TokenType::RSHIFT: op_name = "roperator|>"; break;
-                case TokenType::LOGICAL_RSHIFT: op_name = "roperator:>"; break;
-                case TokenType::R_ROT: op_name = "roperator|>>"; break;
-                case TokenType::LSHIFT: op_name = "roperator<<"; break;
-                case TokenType::L_ROT: op_name = "roperator<<<"; break;
-                case TokenType::WRAP_MINUS: op_name = "roperator-%"; break;
-                case TokenType::SAT_MINUS: op_name = "roperator-|"; break;
-                case TokenType::SAT_LSH: op_name = "roperator<<|"; break;
-                default: break;
-                }
-                name_tok = Token(TokenType::IDENTIFIER, op_name, op_tok.pos);
-                this->advance();
-            } else {
-                res.failure(new InvalidSyntaxError("QC-T005: Expected method or field name after type(s)", this->current_tok.pos));
-                return res.to_prs();
-            }
-            std::vector<GenericType> genericsM;
-            parseGenerics(genericsM, res);
-            if (res.error) return res.to_prs();
-            if (this->current_tok.type == TokenType::LPAREN) {
-                ClassMethodInfo mi;
-                mi.name_tok = name_tok;
-                if (!info.baseClassName.empty()) {
-                    auto* base_ptr = find_type(base_type_name(baseName));
-                    if (base_ptr && base_ptr->kind == UserTypeKind::Class && base_ptr->is_final_class) {
-                        auto& baseInfo = *base_ptr;
-                        for (auto& bm : baseInfo.classMethods) {
-                            if (bm.name_tok.value == mi.name_tok.value && bm.is_final) {
-                                res.failure(new InvalidSyntaxError("QC-S097: Cannot override final method '" + mi.name_tok.value +
-                                                                       "' from base class '" + info.baseClassName + "'",
-                                                                   mi.name_tok.pos));
-                                return res.to_prs();
-                            }
-                        }
-                    }
-                }
-
-                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
-                if (std::holds_alternative<Error*>(m_pr)) return m_pr;
-
-                auto fn = std::get<FuncDefNode*>(m_pr);
-
-                mi.params.clear();
-                mi.params.reserve(fn->params.size());
-                for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
-                mi.return_types = fn->return_types;
-                mi.body = fn->body;
-                mi.is_constructor = false;
-                mi.is_final = is_final_method;
-                mi.access = access;
-                mi.is_volatile = is_volatile_method;
-                mi.generics = genericsM;
-                mi.is_static = is_static;
-                mi.is_virtual = is_virtual;
-                mi.is_header = fn->is_header;
-                mi.is_override = fn->is_override;
-                info.classMethods.push_back(mi);
-                continue;
-            }
-            if (type_list.size() != 1) {
-                res.failure(new InvalidSyntaxError("QC-T006: Class fields cannot have multiple types", name_tok.pos));
-                return res.to_prs();
-            }
-            std::string field_type = type_list[0].value;
-            while (this->current_tok.type == TokenType::LBRACKET) {
-                this->advance();
-                field_type += "[";
-                if (this->current_tok.type != TokenType::RBRACKET) {
-                    field_type += this->current_tok.value;
-                    this->advance();
-                }
-                if (this->current_tok.type != TokenType::RBRACKET) {
-                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                field_type += "]";
-                this->advance();
-            }
-            AnyNode default_value = std::monostate{};
-            if (this->current_tok.type == TokenType::EQ) {
-                this->advance();
-                default_value = res.reg(this->text_unops());
-                if (res.error) return res.to_prs();
-            }
-            if (this->current_tok.type != TokenType::SEMICOLON) {
-                res.failure(new InvalidSyntaxError("QC-MS03: Expected ';' after field declaration", this->current_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-
-            ClassField cf;
-            cf.name = name_tok.value;
-            cf.type = field_type;
-            cf.access = access;
-            cf.isStatic = is_static;
-            cf.defaultValue = default_value;
-            if (std::ranges::any_of(info.classFields, [&](const ClassField& thing) { return thing.name == name_tok.value; })) {
-                res.failure(new InvalidSyntaxError("QC-CS01: Duplicate field in class", this->current_tok.pos));
-                return res.to_prs();
-            }
-            info.classFields.push_back(cf);
-        }
-        if (has_vptr) {
-            ClassField vp;
-            vp.name = "__vptr";
-            vp.type = (currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value) + "*";
-            vp.access = "public";
-            info.classFields.push_back(vp);
-            info.classFields.insert(info.classFields.begin(), vp);
-        }
-        info.has_vptr = has_vptr;
-        if (this->current_tok.type != TokenType::RBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S098: Expected '}' at end of class", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        full_key = currentNamespace.empty() ? class_name.value : currentNamespace + "::" + class_name.value;
-        user_types[base_type_name(full_key)] = info;
-        this->current_generics = saved_generics;
-        return res.success(std::monostate{});
-    }
-
     if (tok.type == TokenType::KEYWORD && tok.value == "namespace") {
         ParseResult res;
         this->advance();
@@ -4479,404 +4884,10 @@ Prs Parser::statement() {
 
         return res.success(new NamespaceNode(nsName.value, body, nsName.pos));
     }
-    if (tok.type == TokenType::KEYWORD && tok.value == "union") {
-        this->advance();
-
-        if (this->current_tok.type != TokenType::IDENTIFIER) {
-            res.failure(new InvalidSyntaxError("QC-S065: Expected union name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        Token union_name = this->current_tok;
-        this->advance();
-        std::vector<GenericType> generics;
-        parseGenerics(generics, res);
+    if (tok.type == TokenType::KEYWORD && (tok.value == "class" || tok.value == "abstract" || tok.value == "final" || tok.value == "struct" ||
+                                           tok.value == "union" || tok.value == "type" || tok.value == "enum")) {
+        parse_user_type(res);
         if (res.error) return res.to_prs();
-        auto saved_generics = this->current_generics;
-        if (this->current_tok.type == TokenType::SEMICOLON) {
-            this->advance();
-            UserTypeInfo tempInfo;
-            tempInfo.kind = UserTypeKind::RawUnion;
-            tempInfo.pos = union_name.pos;
-            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-            std::string full_key = currentNamespace.empty() ? union_name.value : currentNamespace + "::" + union_name.value;
-            user_types[full_key] = tempInfo;
-            return res.success(std::monostate{});
-        }
-        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
-        if (this->current_tok.type != TokenType::LBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after union name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-
-        std::vector<StructField> fields;
-
-        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
-
-            std::string field_type;
-            if (this->current_tok.type == TokenType::IDENTIFIER) {
-                field_type = parseTypeString();
-            } else if (this->current_tok.type == TokenType::KEYWORD) {
-                field_type = parseTypeString();
-            } else {
-                res.failure(new InvalidSyntaxError("QC-S071: Expected field type in union", this->current_tok.pos));
-                return res.to_prs();
-            }
-
-            if (this->current_tok.type != TokenType::IDENTIFIER) {
-                res.failure(new InvalidSyntaxError("QC-S072: Expected field name in union", this->current_tok.pos));
-                return res.to_prs();
-            }
-            Token field_name = this->current_tok;
-            this->advance();
-
-            int array_dims = 0;
-            while (this->current_tok.type == TokenType::LBRACKET) {
-                this->advance();
-                if (this->current_tok.type == TokenType::INT) { this->advance(); }
-                if (this->current_tok.type != TokenType::RBRACKET) {
-                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                this->advance();
-                array_dims++;
-            }
-
-            for (int i = 0; i < array_dims; ++i) field_type += "[]";
-
-            if (this->current_tok.type != TokenType::SEMICOLON) {
-                res.failure(new MissingSemicolonError(this->current_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-            if (std::ranges::any_of(fields, [&](const StructField& thing) { return thing.name == field_name.value; })) {
-                res.failure(new InvalidSyntaxError("QC-UN01: Duplicate field in union", this->current_tok.pos));
-                return res.to_prs();
-            }
-            fields.push_back({field_name.value, field_type});
-        }
-        if (this->current_tok.type != TokenType::RBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S073: Expected '}' at end of union", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        std::string full_key = currentNamespace.empty() ? union_name.value : currentNamespace + "::" + union_name.value;
-        if (this->current_tok.type == TokenType::SEMICOLON) { this->advance(); }
-        UserTypeInfo info;
-        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-        info.kind = UserTypeKind::RawUnion;
-        info.fields = fields;
-        info.pos = union_name.pos;
-        info.generics = generics;
-        info.namespace_path = currentNamespace;
-        user_types[base_type_name(full_key)] = info;
-        this->current_generics = std::move(saved_generics);
-        return res.success(std::monostate{});
-    }
-    if (tok.type == TokenType::KEYWORD && tok.value == "struct") {
-        this->advance();
-
-        if (this->current_tok.type != TokenType::IDENTIFIER) {
-            res.failure(new InvalidSyntaxError("QC-S065: Expected struct name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        Token struct_name = this->current_tok;
-        this->advance();
-        std::vector<GenericType> generics;
-        parseGenerics(generics, res);
-        if (res.error) return res.to_prs();
-        auto saved_generics = this->current_generics;
-        if (this->current_tok.type == TokenType::SEMICOLON) {
-            this->advance();
-            UserTypeInfo tempInfo;
-            tempInfo.kind = UserTypeKind::Struct;
-            tempInfo.pos = struct_name.pos;
-            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-            std::string full_key = currentNamespace.empty() ? struct_name.value : currentNamespace + "::" + struct_name.value;
-            user_types[full_key] = tempInfo;
-            return res.success(std::monostate{});
-        }
-        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
-        if (this->current_tok.type != TokenType::LBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after struct name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-
-        std::vector<StructField> fields;
-
-        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
-            std::string field_type;
-            if (this->current_tok.type == TokenType::IDENTIFIER) {
-                field_type = parseTypeString();
-            } else if (this->current_tok.type == TokenType::KEYWORD) {
-                field_type = parseTypeString();
-            } else {
-                res.failure(new InvalidSyntaxError("QC-S071: Expected field type in struct", this->current_tok.pos));
-                return res.to_prs();
-            }
-
-            if (this->current_tok.type != TokenType::IDENTIFIER) {
-                res.failure(new InvalidSyntaxError("QC-S072: Expected field name in struct", this->current_tok.pos));
-                return res.to_prs();
-            }
-            Token field_name = this->current_tok;
-            this->advance();
-
-            int array_dims = 0;
-            while (this->current_tok.type == TokenType::LBRACKET) {
-                this->advance();
-                if (this->current_tok.type == TokenType::INT) { this->advance(); }
-                if (this->current_tok.type != TokenType::RBRACKET) {
-                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                this->advance();
-                array_dims++;
-            }
-
-            for (int i = 0; i < array_dims; ++i) field_type += "[]";
-            AnyNode default_value = std::monostate{};
-            if (this->current_tok.type == TokenType::EQ) {
-                this->advance();
-                default_value = res.reg(this->text_unops());
-                if (res.error) return res.to_prs();
-            }
-            if (this->current_tok.type != TokenType::SEMICOLON) {
-                res.failure(new MissingSemicolonError(this->current_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-            if (std::ranges::any_of(fields, [&](const StructField& thing) { return thing.name == field_name.value; })) {
-                res.failure(new InvalidSyntaxError("QC-ST01: Duplicate field in struct", this->current_tok.pos));
-                return res.to_prs();
-            }
-            fields.push_back({field_name.value, field_type, default_value});
-        }
-        if (this->current_tok.type != TokenType::RBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S073: Expected '}' at end of struct", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        std::string full_key = currentNamespace.empty() ? struct_name.value : currentNamespace + "::" + struct_name.value;
-        if (this->current_tok.type == TokenType::SEMICOLON) { this->advance(); }
-        UserTypeInfo info;
-        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-        info.kind = UserTypeKind::Struct;
-        info.fields = fields;
-        info.pos = struct_name.pos;
-        info.generics = generics;
-        info.namespace_path = currentNamespace;
-        user_types[base_type_name(full_key)] = info;
-        this->current_generics = std::move(saved_generics);
-        return res.success(std::monostate{});
-    }
-    if (tok.type == TokenType::KEYWORD && tok.value == "type") {
-        this->advance();
-
-        if (this->current_tok.type != TokenType::IDENTIFIER) {
-            res.failure(new InvalidSyntaxError("QC-S074: Expected type name after 'type'", this->current_tok.pos));
-            return res.to_prs();
-        }
-
-        Token type_name = this->current_tok;
-        this->advance();
-        std::vector<GenericType> generics;
-        parseGenerics(generics, res);
-        if (res.error) return res.to_prs();
-        auto saved_generics = this->current_generics;
-        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
-        if (this->current_tok.type != TokenType::EQ) {
-            res.failure(new InvalidSyntaxError("QC-S075: Expected '=' after type name '" + type_name.value + "'", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-
-        auto parse_type_atom = [&](Token first_tok) -> UnionMember {
-            std::string type_str;
-            switch (first_tok.type) {
-            case TokenType::STRING: this->advance(); return UnionMember{"string:\"" + first_tok.value + "\""};
-            case TokenType::INT: this->advance(); return UnionMember{"int:" + first_tok.value};
-            case TokenType::FLOAT: this->advance(); return UnionMember{"float:" + first_tok.value};
-            case TokenType::DOUBLE: this->advance(); return UnionMember{"double:" + first_tok.value};
-            case TokenType::LONG_INT: this->advance(); return UnionMember{"long_int:" + first_tok.value};
-            case TokenType::SHORT_INT: this->advance(); return UnionMember{"short_int:" + first_tok.value};
-            case TokenType::LONG_DOUBLE: this->advance(); return UnionMember{"long_double:" + first_tok.value};
-            case TokenType::ADDR_T: this->advance(); return UnionMember{"addr_t:" + first_tok.value};
-            case TokenType::CHAR: this->advance(); return UnionMember{"char:" + first_tok.value};
-            case TokenType::BYTE: this->advance(); return UnionMember{"byte:" + first_tok.value};
-            case TokenType::NIBBLE: this->advance(); return UnionMember{"nibble:" + first_tok.value};
-            case TokenType::BOOL: this->advance(); return UnionMember{"bool:" + first_tok.value};
-            case TokenType::QBOOL: this->advance(); return UnionMember{"qbool:" + first_tok.value};
-            default: break;
-            }
-            type_str = parseTypeString();
-            int array_dims = 0;
-            while (this->current_tok.type == TokenType::LBRACKET) {
-                this->advance();
-                if (this->current_tok.type == TokenType::INT) { this->advance(); }
-                if (this->current_tok.type != TokenType::RBRACKET) {
-                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
-                    return UnionMember{""};
-                }
-                this->advance();
-                array_dims++;
-            }
-            for (int i = 0; i < array_dims; ++i) { type_str += "[]"; }
-
-            return UnionMember{type_str};
-        };
-
-        auto is_type_or_literal_token = [&](TokenType tt) {
-            return tt == TokenType::STRING || tt == TokenType::IDENTIFIER || tt == TokenType::KEYWORD || tt == TokenType::INT ||
-                   tt == TokenType::NIBBLE || tt == TokenType::FLOAT || tt == TokenType::DOUBLE || tt == TokenType::ADDR_T || tt == TokenType::BOOL ||
-                   tt == TokenType::QBOOL || tt == TokenType::CHAR || tt == TokenType::LONG_INT || tt == TokenType::SHORT_INT ||
-                   tt == TokenType::LONG_DOUBLE || tt == TokenType::BYTE || tt == TokenType::LPAREN || tt == TokenType::AI64U_T ||
-                   tt == TokenType::AI64_T || tt == TokenType::I32U_T || tt == TokenType::I16U_T;
-        };
-
-        if (!is_type_or_literal_token(this->current_tok.type)) {
-            res.failure(new InvalidSyntaxError("QC-S076: Expected type or literal in type alias", this->current_tok.pos));
-            return res.to_prs();
-        }
-
-        std::vector<UnionMember> members;
-        {
-            Token first_tok = this->current_tok;
-            members.push_back(parse_type_atom(first_tok));
-        }
-        while (this->current_tok.type == TokenType::PIPE) {
-            this->advance();
-
-            if (!is_type_or_literal_token(this->current_tok.type)) {
-                res.failure(new InvalidSyntaxError("QC-S077: Expected type or literal after '|' in type alias", this->current_tok.pos));
-                return res.to_prs();
-            }
-
-            Token t = this->current_tok;
-            members.push_back(parse_type_atom(t));
-        }
-        if (this->current_tok.type != TokenType::SEMICOLON) {
-            res.failure(new MissingSemicolonError(this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        std::string full_key = currentNamespace.empty() ? type_name.value : currentNamespace + "::" + type_name.value;
-        UserTypeInfo info;
-        if (members.size() == 1) {
-            info.kind = UserTypeKind::Alias;
-            info.aliasTarget = members[0].type;
-        } else {
-            info.kind = UserTypeKind::Union;
-            info.members = members;
-        }
-        info.pos = type_name.pos;
-        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-        info.namespace_path = currentNamespace;
-        info.generics = generics;
-        user_types[base_type_name(full_key)] = info;
-        this->current_generics = std::move(saved_generics);
-        return res.success(std::monostate{});
-    }
-    if (tok.type == TokenType::KEYWORD && tok.value == "enum") {
-        this->advance();
-        if (this->current_tok.type != TokenType::IDENTIFIER) {
-            res.failure(new InvalidSyntaxError("QC-S080: Expected enum name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        Token enum_name = this->current_tok;
-        std::string enum_type = "int";
-        this->advance();
-        std::vector<GenericType> generics;
-        parseGenerics(generics, res);
-        if (res.error) return res.to_prs();
-        auto saved_generics = this->current_generics;
-        this->current_generics.insert(this->current_generics.end(), generics.begin(), generics.end());
-        if (this->current_tok.type == TokenType::COLON) {
-            this->advance();
-            if (!is_primint_type(this->current_tok)) {
-                res.failure(new InvalidSyntaxError("QC-S277: Expected a numeric new type to follow ':' in enum declaration", this->current_tok.pos));
-                return res.to_prs();
-            }
-            enum_type = this->current_tok.value;
-        }
-        if (this->current_tok.type != TokenType::LBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after enum name", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        std::vector<UnionMember> members;
-        std::vector<EnumEntry> entries;
-        uint64_t counter = 0;
-        bool is_signed_type = enum_type.contains("int") || enum_type == "ai64_t";
-        bool can_auto = true;
-        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
-            if (this->current_tok.type != TokenType::IDENTIFIER) {
-                res.failure(new InvalidSyntaxError("QC-S081: Expected enum member name", this->current_tok.pos));
-                return res.to_prs();
-            }
-            Token member_name = this->current_tok;
-            std::string value = "";
-            this->advance();
-            std::vector<std::string> tags;
-            if (this->current_tok.type == TokenType::LPAREN) {
-                while (this->current_tok.type != TokenType::RPAREN && this->current_tok.type != TokenType::EOFT) {
-                    this->advance();
-                    tags.push_back(this->parseTypeString());
-                }
-                if (this->current_tok.type == TokenType::EOFT) {
-                    res.failure(new InvalidSyntaxError("QC-EM02: Unexpected EOF", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                this->advance();
-            }
-            if (this->current_tok.type != TokenType::EQ) {
-                if (!can_auto) {
-                    res.failure(new InvalidSyntaxError("QC-EM01: Enums may not use implicit value increment after explicit value increment",
-                                                       this->current_tok.pos));
-                    return res.to_prs();
-                }
-                if (is_signed_type) {
-                    value = std::to_string(static_cast<int64_t>(counter));
-                } else {
-                    value = std::to_string(counter);
-                }
-                counter++;
-            } else {
-                this->advance();
-                std::string sign = "";
-                if (this->current_tok.type == TokenType::MINUS) {
-                    sign = "-";
-                    this->advance();
-                }
-                value = sign + this->current_tok.value;
-                can_auto = false;
-                this->advance();
-            }
-            entries.push_back(EnumEntry{member_name.value, value, tags});
-            if (this->current_tok.type != TokenType::SEMICOLON) {
-                res.failure(new InvalidSyntaxError("QC-S083: Expected ';' after enum member", this->current_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-        }
-        if (this->current_tok.type != TokenType::RBRACE) {
-            res.failure(new InvalidSyntaxError("QC-S084: Expected '}' at end of enum", this->current_tok.pos));
-            return res.to_prs();
-        }
-        this->advance();
-        if (this->current_tok.type == TokenType::SEMICOLON) this->advance();
-        std::string full_key = currentNamespace.empty() ? enum_name.value : currentNamespace + "::" + enum_name.value;
-        UserTypeInfo info;
-        info.pos = enum_name.pos;
-        info.enumType = enum_type;
-        info.kind = UserTypeKind::Enum;
-        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
-        info.enumEntries = entries;
-        info.namespace_path = currentNamespace;
-        info.generics = generics;
-        user_types[base_type_name(full_key)] = info;
-        this->current_generics = std::move(saved_generics);
         return res.success(std::monostate{});
     }
     if (tok.type == TokenType::KEYWORD && tok.value == "concept") {
@@ -5347,8 +5358,8 @@ Prs Parser::statement() {
             Position& proved_pos = this->current_tok.pos;
             this->advance();
             std::string conceptName = parseTypeString();
+            ProvesNode proof;
             if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "with_proof") {
-                ConceptProvee proof;
                 proof.namespacePath = namespaceStack;
                 this->advance();
                 if (this->current_tok.type != TokenType::LBRACE) {
@@ -5623,42 +5634,16 @@ Prs Parser::statement() {
                 this->advance();
                 proof.proverName = Token(TokenType::IDENTIFIER, type_str, proved_pos);
                 proof.conceptName = Token(TokenType::IDENTIFIER, conceptName, proved_pos);
-                auto it = user_types.find(base_type_name(conceptName));
-                if (it == user_types.end()) {
-                    res.failure(new InvalidSyntaxError("QC-C005: Unknown concept '" + conceptName + "'", proved_pos));
-                    return res.to_prs();
-                }
-                if (it->second.kind != UserTypeKind::Concept) {
-                    res.failure(new InvalidSyntaxError("QC-C006: '" + conceptName + "' is not a concept", proved_pos));
-                    return res.to_prs();
-                }
-                it->second.provees.push_back(proof);
-                it = user_types.find(base_type_name(type_str));
-                if (it != user_types.end()) { it->second.provees.push_back(proof); }
             } else {
-                auto it = user_types.find(base_type_name(conceptName));
-                if (it == user_types.end()) {
-                    res.failure(new InvalidSyntaxError("QC-C005: Unknown concept '" + conceptName + "'", proved_pos));
-                    return res.to_prs();
-                }
-                if (it->second.kind != UserTypeKind::Concept) {
-                    res.failure(new InvalidSyntaxError("QC-C006: '" + conceptName + "' is not a concept", proved_pos));
-                    return res.to_prs();
-                }
-                it->second.provees.push_back(
-                    {Token(TokenType::IDENTIFIER, conceptName, proved_pos), Token(TokenType::IDENTIFIER, type_str, proved_pos), {}, namespaceStack});
-                it = user_types.find(base_type_name(type_str));
-                if (it != user_types.end()) {
-                    it->second.provees.push_back(
-                        {Token(TokenType::IDENTIFIER, conceptName, proved_pos), Token(TokenType::IDENTIFIER, type_str, proved_pos)});
-                }
+                proof.proverName = Token(TokenType::IDENTIFIER, type_str, proved_pos);
+                proof.conceptName = Token(TokenType::IDENTIFIER, conceptName, proved_pos);
             }
             if (this->current_tok.type != TokenType::SEMICOLON) {
                 res.failure(new InvalidSyntaxError("QC-MS004: Expected ';' after proves statement", this->current_tok.pos));
                 return res.to_prs();
             }
             this->advance();
-            return res.success(std::monostate{});
+            return res.success(new ProvesNode(proof));
         }
         bool is_reference = type_str.ends_with("&");
         bool is_array = type_str.find("[]") != std::string::npos;

@@ -896,7 +896,12 @@ Ler Lexer::make_tokens() {
                 break;
             case '@':
                 this->advance();
-                tokens.push_back(Token(TokenType::AT, "@", start_pos));
+                if (this->current_char == '"') {
+                    Token tok = this->make_string();
+                    tokens.push_back(Token(TokenType::IDENTIFIER, tok.value.substr(1, tok.value.length() - 2), start_pos));
+                } else {
+                    tokens.push_back(Token(TokenType::AT, "@", start_pos));
+                }
                 break;
             case '^':
                 this->advance();

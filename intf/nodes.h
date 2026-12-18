@@ -52,12 +52,13 @@ class LabelNode;
 class GotoNode;
 class FitsNode;
 class TryNode;
+class ProvesNode;
 using AnyNode = std::variant<std::monostate, NumberNode, StringNode, CharNode, BoolNode, QBoolNode, RefVarDeclNode*, NullptrNode, BinOpNode*,
                              UnaryOpNode*, VarAccessNode*, VarAssignNode*, AssignExprNode*, IfNode*, QIfNode*, StatementsNode*, SwitchNode*,
                              QSwitchNode*, BreakNode*, UnreachableNode*, WhileNode*, ForNode*, ContinueNode*, CallNode*, FuncDefNode*, ReturnNode*,
                              CatchNode*, TryNode*, MultiReturnNode*, MultiVarDeclNode*, ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*,
-                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, ArrayAssignNode*, FieldAssignNode*, MapLiteralNode*,
-                             NamespaceNode*, TypeValueNode, DeferNode*, ModifierNode*, MatchNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode>;
+                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, ArrayAssignNode*, FieldAssignNode*, MapLiteralNode*, NamespaceNode*,
+                             TypeValueNode, DeferNode*, ModifierNode*, MatchNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
 struct GenericType {
     std::string name;
     bool isVariadic = false;
@@ -279,6 +280,18 @@ class ClassMethodInfo {
         return res;
     }
 };
+class ProvesNode {
+  public:
+    Token conceptName;
+    Token proverName;
+    std::vector<ClassMethodInfo> additionalProof;
+    std::vector<std::string> namespacePath;
+    ProvesNode() {};
+    ProvesNode(Token conceptName, Token proverName, std::vector<ClassMethodInfo> additionalProof, std::vector<std::string> namespacePath)
+        : conceptName(conceptName), proverName(proverName), additionalProof(additionalProof), namespacePath(namespacePath) {};
+    Position getPos() { return this->proverName.pos; }
+    std::string print() const { return proverName.value + " proves " + conceptName.value; }
+};
 class ConceptInfo {
   public:
     class FunctionSignature {
@@ -491,7 +504,6 @@ class SwitchNode {
         std::vector<CaseLabel> cases;
         bool is_default = false;
         StatementsNode* body;
-    
     };
     std::vector<Section> sections;
     Position getPos() { return get_pos(value); }
@@ -788,9 +800,7 @@ class PropertyAccessNode {
   public:
     AnyNode* base;
     Token property_name;
-    Token base_name_tok;
-    PropertyAccessNode(AnyNode base_node, Token base_name, Token prop)
-        : base(new AnyNode(base_node)), base_name_tok(base_name), property_name(prop) {}
+    PropertyAccessNode(AnyNode base_node, Token prop) : base(new AnyNode(base_node)), property_name(prop) {}
     Position getPos() { return property_name.pos; }
     std::string print() { return printAny(*base) + "." + property_name.value; }
 };
@@ -801,8 +811,8 @@ class ForeachNode {
     AnyNode collection;
     AnyNode body;
     Position getPos() { return elem_name.pos; }
-    ForeachNode(Token type, Token name, AnyNode coll, AnyNode body_stmt, std::string returning_type = "", AnyNode default_value = std::monostate{}) : returning_type(returning_type),
-            default_value(default_value),  elem_type(type), elem_name(name), collection(coll), body(body_stmt) {}
+    ForeachNode(Token type, Token name, AnyNode coll, AnyNode body_stmt, std::string returning_type = "", AnyNode default_value = std::monostate{})
+        : returning_type(returning_type), default_value(default_value), elem_type(type), elem_name(name), collection(coll), body(body_stmt) {}
     std::string returning_type;
     AnyNode default_value;
     std::string print() { return "foreach (" + elem_type.value + " " + elem_name.value + " in ...)"; }
@@ -838,9 +848,9 @@ class ParseResult;
 using Prs = std::variant<std::monostate, ParseResult, NumberNode, StringNode, CharNode, BoolNode, BinOpNode*, Error*, UnaryOpNode*, VarAccessNode*,
                          VarAssignNode*, AssignExprNode*, StatementsNode*, IfNode*, BreakNode*, UnreachableNode*, SwitchNode*, MatchNode*, WhileNode*,
                          ForNode*, ContinueNode*, CallNode*, FuncDefNode*, CatchNode*, TryNode*, ReturnNode*, MultiReturnNode*, MultiVarDeclNode*,
-                         ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*,
-                         QBoolNode, QIfNode*, QSwitchNode*, ArrayAssignNode*, FieldAssignNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*,
-                         NullptrNode, TypeValueNode, DeferNode*, ModifierNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode>;
+                         ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*, QBoolNode, QIfNode*,
+                         QSwitchNode*, ArrayAssignNode*, FieldAssignNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*, NullptrNode,
+                         TypeValueNode, DeferNode*, ModifierNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
 class ParseResult {
   public:
     AnyNode node;

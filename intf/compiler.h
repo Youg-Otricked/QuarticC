@@ -66,6 +66,9 @@ struct FunctionSignature {
 };
 class LLVMCompiler {
   public:
+    llvm::StructType* unitType = nullptr;
+    bool deducingReturn = false;
+    std::string returnConcept = "";
     std::string to_snake_case(std::string_view name, bool scream) {
         std::string result;
         result.reserve(name.size());
@@ -220,7 +223,7 @@ class LLVMCompiler {
         std::vector<size_t> sizes;
         auto& DL = module->getDataLayout();
         for (PatternValue& value : info.patternInfo.patterns) {
-            for (int i = 0; i < value.tags.size(); i++) {
+            for (size_t i = 0; i < value.tags.size(); i++) {
                 if (i >= sizes.size()) { sizes.push_back(0); }
                 value.tags[i] = resolveTypeName(value.tags[i]);
                 llvm::Type* ty = llvmTypeFor(value.tags[i]);
@@ -232,7 +235,7 @@ class LLVMCompiler {
                 size_t sz = DL.getTypeAllocSize(ty);
                 if (sz > sizes.back()) sizes.back() = sz;
             }
-            for (int i = 0; i < value.structFields.size(); i++) {
+            for (size_t i = 0; i < value.structFields.size(); i++) {
                 if (i >= sizes.size()) { sizes.push_back(0); }
                 value.structFields[i].type = resolveTypeName(value.structFields[i].type);
                 llvm::Type* ty = llvmTypeFor(value.structFields[i].type);
@@ -253,7 +256,7 @@ class LLVMCompiler {
         std::vector<size_t> sizes;
         auto& DL = module->getDataLayout();
         for (EnumEntry& entry : info.enumEntries) {
-            for (int i = 0; i < entry.tags.size(); i++) {
+            for (size_t i = 0; i < entry.tags.size(); i++) {
                 if (i >= sizes.size()) { sizes.push_back(0); }
                 entry.tags[i] = resolveTypeName(entry.tags[i]);
                 llvm::Type* ty = llvmTypeFor(entry.tags[i]);
@@ -305,10 +308,15 @@ class LLVMCompiler {
             namespaceStack = savedNamespaceStack;
             return nullptr;
         }
+        namespaceStack.push_back(topLevel(name));
         llvm::StructType* ty = it->second;
         if (ty->isOpaque()) ty->setBody(getLargestRUType(info));
         namespaceStack = savedNamespaceStack;
         return ty;
+    }
+    std::string topLevel(const std::string& name) {
+        size_t pos = name.rfind("::");
+        return (pos != std::string::npos) ? name.substr(pos + 2) : name;
     }
     llvm::Type* generatePattern(const std::string& name, UserTypeInfo& info) {
         std::vector<std::string> savedNamespaceStack = namespaceStack;
@@ -382,14 +390,14 @@ class LLVMCompiler {
     }
     LLVMCompiler(std::unordered_map<std::string, UserTypeInfo>& userTys, llvm::Module* mod, llvm::LLVMContext& ctx, llvm::DIBuilder* diBuilder,
                  llvm::DICompileUnit* diUnit, bool is_main = false);
-    std::vector<CTError> compile(StatementsNode* root, std::unordered_map<std::string, FunctionSignature> visibleFunctionSignatures,
-                                 std::unordered_map<std::string, FuncDefNode*> visibleFunctionDefs,
-                                 std::unordered_map<std::string, std::string> visibleArrayTypeStrings,
-                                 std::unordered_map<std::string, int> visibleArrayLengths,
-                                 std::unordered_map<std::string, std::string> visibleVarTypes,
-                                 std::unordered_map<std::string, llvm::FunctionType*> visibleLambdaTypes,
-                                 std::map<std::string, llvm::Function*> visibleSpecializedFunctions,
-                                 std::unordered_map<std::string, llvm::GlobalVariable*> visibleGlobals);
+    std::vector<CTError>
+    compile(StatementsNode* root, std::unordered_map<std::string, FunctionSignature> visibleFunctionSignatures,
+            std::unordered_map<std::string, FuncDefNode*> visibleFunctionDefs, std::unordered_map<std::string, std::string> visibleArrayTypeStrings,
+            std::unordered_map<std::string, int> visibleArrayLengths, std::unordered_map<std::string, std::string> visibleVarTypes,
+            std::unordered_map<std::string, llvm::FunctionType*> visibleLambdaTypes,
+            std::map<std::string, llvm::Function*> visibleSpecializedFunctions, std::unordered_map<std::string, llvm::GlobalVariable*> visibleGlobals,
+            std::unordered_map<std::string, ConceptProvee> proof_cache);
+    std::unordered_map<std::string, ConceptProvee> proof_cache;
     bool is_main;
     void cg_warn(const Position& pos, const std::string& msg, std::string code = "");
     void cg_error(const Position& pos, const std::string& msg, std::string code = "");
@@ -423,6 +431,7 @@ class LLVMCompiler {
         return true;
     }
     bool isRawUnionType(llvm::Type* ty, std::string* outName = nullptr) {
+        if (!ty) return false;
         auto* st = llvm::dyn_cast<llvm::StructType>(ty);
         if (!st || st->isLiteral()) return false;
         std::string name = st->getName().str();
@@ -548,6 +557,7 @@ class LLVMCompiler {
     }
     std::unordered_map<std::string, std::pair<int, PatternValue>> patternValues;
     std::unordered_map<std::string, std::pair<std::string, std::vector<std::string>>> enumMemberInfo;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> enumIndexToMemberName;
     std::unordered_map<std::string, llvm::StructType*> rawUnionTypes;
     std::unordered_map<std::string, llvm::StructType*> patternTypes;
     std::unordered_map<std::string, llvm::StructType*> enumTypes;
@@ -584,7 +594,6 @@ class LLVMCompiler {
 #define errdefers errdefersStack.back()
     std::string substituteGenerics(const std::string& typeStr) {
         size_t anglePos = typeStr.find('<');
-        size_t suffix_start = anglePos;
         if (anglePos == std::string::npos) {
             size_t modifierPos = typeStr.find_first_of("*&[");
             std::string base = modifierPos == std::string::npos ? typeStr : typeStr.substr(0, modifierPos);
@@ -1229,7 +1238,7 @@ class LLVMCompiler {
         cg_error(Position(), "invalid math intrinsic", "QC-MTHI");
         return nullptr;
     }
-    std::string getExpressionType(const AnyNode& node, bool strip = true) {
+    std::string getExpressionType(const AnyNode& node, bool strip = true) {//infinite tests
         if (auto mapLit = std::get_if<MapLiteralNode*>(&node)) {
             if (!(*mapLit)->struct_type.empty()) { return (*mapLit)->struct_type; }
         } else if (auto arrLit = std::get_if<ArrayLiteralNode*>(&node)) {
@@ -1256,6 +1265,8 @@ class LLVMCompiler {
             if ((*unaryOp)->op_tok.type == TokenType::SIZEOF) { return "addr_t"; }
             return type;
         } else if (auto binOp = std::get_if<BinOpNode*>(&node)) { // handle operator overloads
+            if ((*binOp)->op_tok.type == TokenType::KEYWORD)
+                if ((*binOp)->op_tok.value == "proved_by") return "bool";
             if ((*binOp)->op_tok.type == TokenType::AS) {
                 if (auto n = std::get_if<TypeValueNode>(&((*binOp)->right_node))) return n->tok.value;
                 return "unknown";
@@ -1290,7 +1301,7 @@ class LLVMCompiler {
             return "char";
         } else if (std::holds_alternative<QBoolNode>(node)) {
             return "qbool";
-        } else if (auto varAcc = std::get_if<VarAccessNode*>(&node)) {
+        } else if (auto varAcc = std::get_if<VarAccessNode*>(&node)) { // handle generic constants and everything. Ugh
             std::string varName = (*varAcc)->var_name_tok.value;
             if (!this->resolveVarType(varName).empty()) {
                 std::string t = this->resolveVarType(varName);
@@ -1417,7 +1428,8 @@ class LLVMCompiler {
                 currentType = info.baseClassName;
             }
             return "unknown";
-        } else if (auto callNode = std::get_if<CallNode*>(&node)) { // handle operator()
+        } else if (auto callNode = std::get_if<CallNode*>(
+                       &node)) { // handle operator(), user defined functions (how the hell do i not already handle that what the hell)
             if (auto varAcc = std::get_if<VarAccessNode*>(&(*callNode)->node_to_call)) {
                 std::string funcName = (*varAcc)->var_name_tok.value;
                 if (funcName == "`is_empty" || funcName == "`to_bool") return "bool";
@@ -1627,6 +1639,29 @@ class LLVMCompiler {
                 }
                 if (funcName == "`has_method" || funcName == "`has_field") return "bool";
                 if (funcName == "`panic") return "void";
+                if (funcName == "`bit_align_of" || funcName == "`align_of") {
+                    return "addr_t";
+                } else if (funcName == "`bit_offset_of" || funcName == "`offset_of") {
+                    return "addr_t";
+                } else if (funcName == "`type_name") {
+                    return "char*";
+                } else if (funcName == "`bit_cast") {
+                } else if (funcName == "`field_parent_ptr") {
+                    return "void*";
+                } else if (funcName == "`field") {
+                } else if (funcName == "`call") {
+                } else if (funcName == "`tag_name") {
+                    return "char*";
+                }
+                if (funcName == "`abs" || funcName == "`sqrt" || funcName == "`sin" || funcName == "`cos" || funcName == "`tan" ||
+                    funcName == "`exp" || funcName == "`exp2" || funcName == "`log" || funcName == "`log2" || funcName == "`log10" ||
+                    funcName == "`floor" || funcName == "`ceil" || funcName == "`trunc" || funcName == "`round" || funcName == "`mul_add" ||
+                    funcName == "`min" || funcName == "`max" || funcName == "`mod" || funcName == "`rem" || funcName == "`div_exact" ||
+                    funcName == "`div_floor" || funcName == "`div_trunc" || funcName == "`clz" || funcName == "`ctz" || funcName == "`pop_count" ||
+                    funcName == "`byte_swap" || funcName == "`bit_reverse" || funcName == "`shl_exact" || funcName == "`shr_exact") {
+                    if ((*callNode)->arg_nodes.empty()) return "unknown";
+                    return getExpressionType((*callNode)->arg_nodes.front(), false);
+                }
             }
             return "unknown";
         } else if (auto methCall = std::get_if<MethodCallNode*>(&node)) {
@@ -1688,7 +1723,7 @@ class LLVMCompiler {
             currentGenericTypeStrings = std::move(originalGenericMap);
 
             return foundReturnType;
-        } else if (const TypeValueNode* typeValue = std::get_if<TypeValueNode>(&node)) {
+        } else if (std::holds_alternative<TypeValueNode>(node)) {
             return "char*";
         } else if (ModifierNode* modNode = safe_get<ModifierNode>(node)) {
             if (!modNode || modNode->modifiers.empty()) { return getExpressionType(modNode->node, strip); }
@@ -2243,7 +2278,7 @@ class LLVMCompiler {
             while (!type.empty() && std::isspace(static_cast<unsigned char>(type.back()))) { type.remove_suffix(1); }
             if (type.ends_with(word)) {
                 size_t pos = type.size() - word.size();
-                if (pos == 0 || !std::isalnum(static_cast<unsigned char>(type[pos - 1])) && type[pos - 1] != '_') {
+                if (pos == 0 || (!std::isalnum(static_cast<unsigned char>(type[pos - 1])) && type[pos - 1] != '_')) {
                     type.remove_suffix(word.size());
                     return true;
                 }
@@ -2771,11 +2806,11 @@ class LLVMCompiler {
             if (fallback) return emitExpr(node);
         } else if (auto prop = std::get_if<PropertyAccessNode*>(&node)) {
             return emitPropertyAddress(**prop, fallback);
-        } else if (auto call = std::get_if<CallNode*>(&node)) {
+        } else if (std::holds_alternative<CallNode*>(node)) {
             std::string retType = getExpressionType(node, false);
             if (retType.ends_with("&") || retType.ends_with("*")) { return emitExpr(node); }
             if (fallback) return emitExpr(node);
-        } else if (auto method = std::get_if<MethodCallNode*>(&node)) {
+        } else if (std::holds_alternative<MethodCallNode*>(node)) {
             std::string retType = getExpressionType(node, false);
             if (retType.ends_with("&") || retType.ends_with("*")) { return emitExpr(node); }
             if (fallback) return emitExpr(node);
@@ -3252,7 +3287,7 @@ class LLVMCompiler {
             }
             return false;
         };
-        std::string resolvedClass = className;
+        std::string resolvedClass = baseTypeName(className);
         if (className.find("::") == std::string::npos && !getCurrentNamespace().empty()) {
             std::string qualified = getCurrentNamespace() + "::" + className;
             if (userTypes.find(qualified) != userTypes.end()) { resolvedClass = qualified; }
@@ -4162,6 +4197,33 @@ class LLVMCompiler {
         }
         return std::stoull(s, nullptr, base);
     }
+    llvm::Type* resolveTypeOrExpr(AnyNode node) {
+        if (TypeValueNode* t = std::get_if<TypeValueNode>(&node)) {
+            if (!resolveTypeName(t->tok.value, false).ends_with("*")) {
+                std::string resolved = resolveTypeName(t->tok.value, false);
+                if (structTypes.count(resolved) && structTypes.at(resolved)->isOpaque()) {
+                    generateStruct(resolved, userTypes.at(resolved));
+                } else if (classTypes.count(resolved) && classTypes.at(resolved)->isOpaque()) {
+                    generateClass(resolved, userTypes.at(resolved));
+                } else if (enumTypes.count(resolved) && enumTypes.at(resolved)->isOpaque()) {
+                    generateEnum(resolved, userTypes.at(resolved));
+                } else if (rawUnionTypes.count(resolved) && rawUnionTypes.at(resolved)->isOpaque()) {
+                    generateRawUnion(resolved, userTypes.at(resolved));
+                }
+            }
+            llvm::Type* ty = llvmTypeFor(t->tok.value);
+            if (ty) {
+                return ty;
+            } else {
+                cg_error(t->getPos(), "unknown type `" + t->tok.value + "`", "QC-T041");
+                addTypeNotes(t->tok.value, t->getPos());
+                return nullptr;
+            }
+        } else {
+            llvm::Value* v = emitExpr(node);
+            return v ? v->getType() : nullptr;
+        }
+    }
     llvm::Function* generateSpecializedMethod(const std::string& className, size_t methodIdx, const std::string& specializedName) {
         llvm::Function* savedFunction = currentFunction;
         llvm::IRBuilderBase::InsertPointGuard guard(*builder);
@@ -4195,19 +4257,30 @@ class LLVMCompiler {
         enterScope();
         std::vector<llvm::Type*> paramTypes;
         paramTypes.push_back(llvm::PointerType::get(context, 0));
-        llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+        llvm::FunctionType* baseFuncTy = nullptr;
+        bool savedDeducingReturn = deducingReturn;
+        std::string savedRetConcept = returnConcept;
+        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            deducingReturn = true;
+            returnConcept = method.return_types[0].value;
+            baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+        } else {
+            deducingReturn = false;
+            returnConcept = "";
+            baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+        }
         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
         if (!fnTy) { return nullptr; }
         llvm::Function* fn = module->getFunction(specializedName);
         if (!fn) fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, specializedName, module);
-        size_t paramIdx = 0;
         if (method.is_volatile) {
             fn->addFnAttr(llvm::Attribute::NoInline);
             fn->addFnAttr(llvm::Attribute::OptimizeNone);
             fn->addFnAttr("noipa");
         }
-        for (int i = 1; i < fnTy->getNumParams(); i++) {
+        for (size_t i = 1; i < fnTy->getNumParams(); i++) {
             if (method.params[i - 1].type.value.starts_with("out ")) {
                 fn->addParamAttr(i, llvm::Attribute::WriteOnly);
                 fn->addParamAttr(i, llvm::Attribute::getWithCaptureInfo(context, llvm::CaptureInfo::none()));
@@ -4383,6 +4456,8 @@ class LLVMCompiler {
         currentFunction = savedFunction;
         globals = savedGlobals;
         currentThis = savedThis;
+        deducingReturn = savedDeducingReturn;
+        returnConcept = savedRetConcept;
         currentClassName = savedClassName;
         this->currentGenericTypes = oldGenericTypes;
         currentGenericTypeStrings = oldGenericTypeStrings;
@@ -4449,7 +4524,19 @@ class LLVMCompiler {
         size_t nsSep = specializedName.rfind("::");
         if (nsSep != std::string::npos) { namespaceStack = {specializedName.substr(0, nsSep)}; }
         enterScope();
-        llvm::FunctionType* fnTy = llvmFuncTypeFor(funcDef->return_types, funcDef->params);
+        llvm::FunctionType* fnTy = nullptr;
+        bool savedDeducingReturn = deducingReturn;
+        std::string savedRetConcept = returnConcept;
+        if (funcDef->return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(funcDef->return_types[0].value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(funcDef->return_types[0].value))).kind == UserTypeKind::Concept) {
+            deducingReturn = true;
+            returnConcept = funcDef->return_types[0].value;
+            fnTy = llvmFuncTypeFor({Token(funcDef->return_types[0].type, "void", funcDef->return_types[0].pos)}, funcDef->params);
+        } else {
+            deducingReturn = false;
+            returnConcept = "";
+            fnTy = llvmFuncTypeFor(funcDef->return_types, funcDef->params);
+        }
         if (!fnTy) { return nullptr; }
         llvm::Function* fn = module->getFunction(specializedName);
         if (!fn) fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, specializedName, module);
@@ -4458,7 +4545,7 @@ class LLVMCompiler {
             fn->addFnAttr(llvm::Attribute::NoInline);
             fn->addFnAttr(llvm::Attribute::OptimizeNone);
         }
-        for (int i = 0; i < fnTy->getNumParams(); i++) {
+        for (size_t i = 0; i < fnTy->getNumParams(); i++) {
             auto it = funcDef->params.begin();
             std::advance(it, i);
             if (it->type.value.starts_with("out ")) {
@@ -4478,7 +4565,6 @@ class LLVMCompiler {
         }
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", fn);
         builder->SetInsertPoint(entry);
-        auto argIt = fn->arg_begin();
         unsigned idx = 0;
         for (auto& arg : fn->args()) {
             auto& param = *std::next(funcDef->params.begin(), idx);
@@ -4557,6 +4643,8 @@ class LLVMCompiler {
         currentThis = savedThis;
         currentClassName = savedClassName;
         namespaceStack = savedNamespaceStack;
+        deducingReturn = savedDeducingReturn;
+        returnConcept = savedRetConcept;
         currentFunction = savedFunction;
         globals = savedGlobals;
         this->currentGenericTypes = oldGenericTypes;
@@ -4659,392 +4747,581 @@ class LLVMCompiler {
         builder->restoreIP(saved_ip);
         return valid;
     }
-    void proversFromConceptInfo(std::string conceptName, UserTypeInfo info) {
-        if (info.provees.empty()) return;
-        auto [conceptInfo, _] = genericiseOrFindConcept(resolveTypeName(conceptName, false));
-        for (auto& proof : info.provees) {
-            auto oldNamespaceStack = std::move(namespaceStack);
-            namespaceStack = proof.namespacePath;
-            std::string mapKey = proof.proverName.value;
-            auto userIt = userTypes.find(baseTypeName(resolveTypeName(mapKey)));
-            if (userIt == userTypes.end()) {
+    bool validateConceptForType(const std::string& conceptName, const std::string& typeName, std::vector<ClassMethodInfo> additionalProof,
+                                std::vector<std::string> namespacePath) {
+        ConceptProvee proof = ConceptProvee{.conceptName = Token(TokenType::IDENTIFIER, conceptName, Position()),
+                                            .proverName = Token(TokenType::IDENTIFIER, typeName, Position()),
+                                            .additionalProof = additionalProof,
+                                            .namespacePath = namespacePath};
+        std::string resolvedConcept = resolveTypeName(conceptName, false);
+        std::string resolvedType = resolveTypeName(typeName, false);
+        llvmTypeFor(resolvedType);
+        auto [conceptInfo, exists] = genericiseOrFindConcept(resolvedConcept);
+        if (!exists) return false;
+        auto oldNamespaceStack = namespaceStack;
+        auto userIt = userTypes.find(resolvedType);
+        if (userIt == userTypes.end()) { userIt = userTypes.find(baseTypeName(resolvedType)); }
+        if (userIt != userTypes.end()) {
+            bool alreadyProved = std::ranges::any_of(
+                userIt->second.provees, [&](const ConceptProvee& p) { return resolveTypeName(p.conceptName.value, false) == resolvedConcept; });
+            if (alreadyProved) {
                 namespaceStack = oldNamespaceStack;
-                continue;
+                return true;
             }
-            UserTypeInfo userInfo = userIt->second;
-            if (!userInfo.generics.empty()) {
-                namespaceStack = oldNamespaceStack;
-                continue;
+        }
+        bool alreadyProved = proof_cache.contains(resolvedType);
+        if (alreadyProved) {
+            namespaceStack = oldNamespaceStack;
+            return true;
+        }
+        UserTypeInfo* userInfo = (userIt != userTypes.end()) ? &userIt->second : nullptr;
+        const std::string mapKey = resolveTypeName(typeName, false);
+        std::unordered_set<std::string> additionalProofNames;
+        for (auto& proofMethod : proof.additionalProof) { additionalProofNames.insert(proofMethod.name_tok.value); }
+        auto alreadyDefd = [this, &mapKey](const std::string& methodName, const std::vector<Parameter>& sigParams) -> bool {
+            std::string mangledName = mapKey + "_" + methodName;
+            auto it = functionDefs.find(mangledName);
+            if (it == functionDefs.end()) { return false; }
+            FuncDefNode* funcNode = it->second;
+            if (!funcNode) return false;
+            if (funcNode->params.size() != sigParams.size()) { return false; }
+            auto actualParamIt = funcNode->params.begin();
+            for (size_t i = 0; i < sigParams.size(); ++i, ++actualParamIt) {
+                std::string expectedType = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
+                std::string actualType = (actualParamIt->type.value == "Self") ? mapKey + "*" : actualParamIt->type.value;
+                if (resolveTypeName(expectedType, false) != resolveTypeName(actualType, false)) { return false; }
             }
-            std::unordered_set<std::string> additionalProofNames;
-            for (auto& proofMethod : proof.additionalProof) { additionalProofNames.insert(proofMethod.name_tok.value); }
-            auto alreadyDefd = [&](const std::string& methodName, const std::vector<Parameter>& sigParams) -> bool {
-                std::string mangledName = mapKey + "_" + methodName;
-                auto it = functionDefs.find(mangledName);
-                if (it == functionDefs.end()) return false;
-                FuncDefNode* funcNode = it->second;
-                if (!funcNode || funcNode->params.size() != sigParams.size()) return false;
-                auto actualParamIt = funcNode->params.begin();
-                for (size_t i = 0; i < sigParams.size(); ++i, ++actualParamIt) {
-                    std::string expectedType = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
-                    std::string actualType = (actualParamIt->type.value == "Self") ? mapKey + "*" : actualParamIt->type.value;
-                    if (resolveTypeName(expectedType, false) != resolveTypeName(actualType, false)) { return false; }
+            return true;
+        };
+        auto matchesSignature = [&alreadyDefd, this, &userInfo, &mapKey](const ConceptInfo::FunctionSignature& sig,
+                                                                         const ConceptProvee& proof) -> bool {
+            std::string methodName = sig.name.value;
+            auto matchesParams = [&](const std::vector<Parameter>& sigParams, const std::vector<Parameter>& targetParams) {
+                if (sigParams.size() != targetParams.size()) return false;
+                for (size_t i = 0; i < sigParams.size(); ++i) {
+                    std::string sigParamTy = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
+                    std::string targetParamTy = (targetParams[i].type.value == "Self") ? mapKey + "*" : targetParams[i].type.value;
+                    if (resolveTypeName(sigParamTy, false) != resolveTypeName(targetParamTy, false)) return false;
                 }
                 return true;
             };
-            auto matchesSignature = [&](const ConceptInfo::FunctionSignature& sig, const UserTypeInfo& targetType,
-                                        const ConceptProvee& proof) -> bool {
-                std::string methodName = sig.name.value;
-                auto matchesParams = [&](const std::vector<Parameter>& sigParams, const std::vector<Parameter>& targetParams) {
-                    if (sigParams.size() != targetParams.size()) return false;
-                    for (size_t i = 0; i < sigParams.size(); ++i) {
-                        std::string sigParamTy = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
-                        std::string targetParamTy = (targetParams[i].type.value == "Self") ? mapKey + "*" : targetParams[i].type.value;
-                        if (resolveTypeName(sigParamTy, false) != resolveTypeName(targetParamTy, false)) return false;
-                    }
-                    return true;
-                };
-                for (auto& method : targetType.classMethods) {
-                    if (method.name_tok.value == methodName && matchesParams(sig.params, method.params)) return true;
+            if (userInfo)
+                for (auto& method : userInfo->classMethods) {
+                    if (method.name_tok.value == methodName && matchesParams(sig.params, method.params)) { return true; }
                 }
-                for (auto& proofMethod : proof.additionalProof) {
-                    if (proofMethod.name_tok.value == methodName && matchesParams(sig.params, proofMethod.params)) return true;
+            for (auto& proofMethod : proof.additionalProof) {
+                if (proofMethod.name_tok.value == methodName && matchesParams(sig.params, proofMethod.params)) { return true; }
+            }
+            if (alreadyDefd(methodName, sig.params)) { return true; }
+            return false;
+        };
+        std::function<bool(const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>&)> verifyBlock =
+            [&](const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block) -> bool {
+            auto b = block.first;
+            for (auto& param : b.params) {
+                std::string param_type_name;
+                if (param.first == "Proving") {
+                    param_type_name = mapKey;
+                } else if (param.first == "Self") {
+                    param_type_name = mapKey + "*";
+                } else {
+                    param_type_name = resolveTypeName(param.first, false);
                 }
-                bool res = alreadyDefd(methodName, sig.params);
-                return res;
+
+                locals[param.second] = createEntryAlloca(param.second, llvmTypeFor(param_type_name));
+                varTypes[param.second] = param_type_name;
+                volatileVars[param.second] = false;
+            }
+            std::vector<std::pair<Position, std::optional<std::string>>> failedConstraints;
+            std::vector<Position> passedConstraints;
+            for (const Token& requiredConcept : b.requiredConcepts) {
+                std::string reqConceptName = resolveTypeName(requiredConcept.value, false);
+                std::string reqConceptBase = baseTypeName(reqConceptName);
+                auto reqIt = userTypes.find(reqConceptBase);
+                bool isProved = false;
+                if (reqIt != userTypes.end() && reqIt->second.kind == UserTypeKind::Concept) {
+                    std::string resolvedCandidate = resolveTypeName(mapKey, false);
+                    isProved = std::ranges::any_of(reqIt->second.provees, [&](const ConceptProvee& c) {
+                        auto oldNamespaceStck = std::move(namespaceStack);
+                        namespaceStack = proof.namespacePath;
+                        bool res = resolveTypeName(c.proverName.value, false) == resolvedCandidate;
+                        namespaceStack = std::move(oldNamespaceStck);
+                        return res;
+                    });
+                }
+                if (!isProved) {
+                    failedConstraints.push_back({requiredConcept.pos, "missing required concept proof: " + requiredConcept.value});
+                } else {
+                    passedConstraints.push_back(requiredConcept.pos);
+                }
+            }
+            for (const auto& sig : b.signatures) {
+                if (!matchesSignature(sig, proof)) {
+                    failedConstraints.push_back({sig.name.pos, "missing matching method: " + sig.print()});
+                } else {
+                    passedConstraints.push_back(sig.name.pos);
+                }
+            }
+            for (const auto& sub : b.subblocks) {
+                if (!verifyBlock(std::pair(sub, std::nullopt))) {
+                    failedConstraints.push_back({sub.constraint.pos, "nested block constraint failed"});
+                } else {
+                    passedConstraints.push_back(sub.constraint.pos);
+                }
+            }
+            for (const auto& node : b.nodes) {
+                if (!testExpression(node)) {
+                    failedConstraints.push_back({get_pos(node), "expression failed"});
+                } else {
+                    passedConstraints.push_back(get_pos(node));
+                }
+            }
+            bool failed = false;
+            bool isAtLeast = false;
+            int requiredCount = -1;
+            if (b.constraint.value == "all_of") {
+                failed = !failedConstraints.empty();
+            } else if (b.constraint.value.ends_with("_of")) {
+                std::string val = b.constraint.value;
+                if (val.starts_with("at_least ")) {
+                    isAtLeast = true;
+                    val = val.substr(std::string("at_least ").length());
+                }
+                size_t pos = val.find("_of");
+                if (pos != std::string::npos) {
+                    std::string numStr = val.substr(0, pos);
+                    if (!numStr.empty() && std::all_of(numStr.begin(), numStr.end(), ::isdigit)) { requiredCount = std::stoi(numStr); }
+                }
+                if (isAtLeast)
+                    failed = (int)passedConstraints.size() < requiredCount;
+                else
+                    failed = (int)passedConstraints.size() != requiredCount;
+            }
+            if (failed && !block.second.has_value()) {
+                if (requiredCount >= 0) {
+                    return false;
+                } else {
+                    return false;
+                }
+            }
+            if (block.second.has_value()) return !failed;
+            return true;
+        };
+        for (std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block : conceptInfo.blocks) {
+            if (!verifyBlock(block)) return false;
+        }
+        namespaceStack = oldNamespaceStack;
+        return true;
+    }
+    bool proveConceptForType(const std::string& conceptName, const std::string& typeName, Position pos, std::vector<ClassMethodInfo> additionalProof,
+                             std::vector<std::string> namespacePath) {
+        ConceptProvee proof = ConceptProvee{.conceptName = Token(TokenType::IDENTIFIER, conceptName, pos),
+                                            .proverName = Token(TokenType::IDENTIFIER, typeName, pos),
+                                            .additionalProof = additionalProof,
+                                            .namespacePath = namespacePath};
+        std::string resolvedConcept = resolveTypeName(conceptName, false);
+        std::string resolvedType = resolveTypeName(typeName, false);
+        llvmTypeFor(resolvedType);
+        auto [conceptInfo, exists] = genericiseOrFindConcept(resolvedConcept);
+        if (!exists) return false;
+        auto oldNamespaceStack = namespaceStack;
+        auto userIt = userTypes.find(resolvedType);
+        if (userIt == userTypes.end()) { userIt = userTypes.find(baseTypeName(resolvedType)); }
+        if (userIt != userTypes.end()) {
+            bool alreadyProved = std::ranges::any_of(
+                userIt->second.provees, [&](const ConceptProvee& p) { return resolveTypeName(p.conceptName.value, false) == resolvedConcept; });
+            if (alreadyProved) {
+                namespaceStack = oldNamespaceStack;
+                return true;
+            }
+        }
+        proof_cache[resolvedType] = proof;
+        UserTypeInfo* userInfo = (userIt != userTypes.end()) ? &userIt->second : nullptr;
+        const std::string mapKey = resolveTypeName(typeName, false);
+        std::unordered_set<std::string> additionalProofNames;
+        for (auto& proofMethod : proof.additionalProof) { additionalProofNames.insert(proofMethod.name_tok.value); }
+        auto alreadyDefd = [this, &mapKey](const std::string& methodName, const std::vector<Parameter>& sigParams) -> bool {
+            std::string mangledName = mapKey + "_" + methodName;
+            auto it = functionDefs.find(mangledName);
+            if (it == functionDefs.end()) { return false; }
+            FuncDefNode* funcNode = it->second;
+            if (!funcNode) return false;
+            if (funcNode->params.size() != sigParams.size()) { return false; }
+            auto actualParamIt = funcNode->params.begin();
+            for (size_t i = 0; i < sigParams.size(); ++i, ++actualParamIt) {
+                std::string expectedType = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
+                std::string actualType = (actualParamIt->type.value == "Self") ? mapKey + "*" : actualParamIt->type.value;
+                if (resolveTypeName(expectedType, false) != resolveTypeName(actualType, false)) { return false; }
+            }
+            return true;
+        };
+        auto matchesSignature = [&alreadyDefd, this, &userInfo, &mapKey](const ConceptInfo::FunctionSignature& sig,
+                                                                         const ConceptProvee& proof) -> bool {
+            std::string methodName = sig.name.value;
+            auto matchesParams = [&](const std::vector<Parameter>& sigParams, const std::vector<Parameter>& targetParams) {
+                if (sigParams.size() != targetParams.size()) return false;
+                for (size_t i = 0; i < sigParams.size(); ++i) {
+                    std::string sigParamTy = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
+                    std::string targetParamTy = (targetParams[i].type.value == "Self") ? mapKey + "*" : targetParams[i].type.value;
+                    if (resolveTypeName(sigParamTy, false) != resolveTypeName(targetParamTy, false)) return false;
+                }
+                return true;
             };
-            std::function<bool(const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>&)> verifyBlock =
-                [&](const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block) -> bool {
-                auto b = block.first;
-                std::vector<std::string> scopedParams;
-                for (auto& param : b.params) {
-                    std::string param_type_name = (param.first == "Proving") ? mapKey
-                                                  : (param.first == "Self")  ? mapKey + "*"
-                                                                             : resolveTypeName(param.first, false);
-                    locals[param.second] = createEntryAlloca(param.second, llvmTypeFor(param_type_name));
-                    varTypes[param.second] = param_type_name;
-                    volatileVars[param.second] = false;
-                    scopedParams.push_back(param.second);
+            if (userInfo)
+                for (auto& method : userInfo->classMethods) {
+                    if (method.name_tok.value == methodName && matchesParams(sig.params, method.params)) { return true; }
                 }
-                std::vector<std::pair<Position, std::optional<std::string>>> failedConstraints;
-                std::vector<Position> passedConstraints;
-                for (const Token& requiredConcept : b.requiredConcepts) {
-                    std::string reqConceptName = resolveTypeName(requiredConcept.value, false);
-                    std::string reqConceptBase = baseTypeName(reqConceptName);
-                    auto reqIt = userTypes.find(reqConceptBase);
-                    bool isProved = false;
-                    if (reqIt != userTypes.end() && reqIt->second.kind == UserTypeKind::Concept) {
-                        std::string resolvedCandidate = resolveTypeName(mapKey, false);
-                        isProved = std::ranges::any_of(reqIt->second.provees, [&](const ConceptProvee& c) {
-                            auto oldNamespaceStck = std::move(namespaceStack);
-                            namespaceStack = c.namespacePath;
-                            bool res = resolveTypeName(c.proverName.value, false) == resolvedCandidate;
-                            namespaceStack = std::move(oldNamespaceStck);
-                            return res;
-                        });
+            for (auto& proofMethod : proof.additionalProof) {
+                if (proofMethod.name_tok.value == methodName && matchesParams(sig.params, proofMethod.params)) { return true; }
+            }
+            if (alreadyDefd(methodName, sig.params)) { return true; }
+            return false;
+        };
+        std::function<bool(const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>&)> verifyBlock =
+            [&](const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block) -> bool {
+            auto b = block.first;
+            for (auto& param : b.params) {
+                std::string param_type_name;
+                if (param.first == "Proving") {
+                    param_type_name = mapKey;
+                } else if (param.first == "Self") {
+                    param_type_name = mapKey + "*";
+                } else {
+                    param_type_name = resolveTypeName(param.first, false);
+                }
+
+                locals[param.second] = createEntryAlloca(param.second, llvmTypeFor(param_type_name));
+                varTypes[param.second] = param_type_name;
+                volatileVars[param.second] = false;
+            }
+            std::vector<std::pair<Position, std::optional<std::string>>> failedConstraints;
+            std::vector<Position> passedConstraints;
+            for (const Token& requiredConcept : b.requiredConcepts) {
+                std::string reqConceptName = resolveTypeName(requiredConcept.value, false);
+                std::string reqConceptBase = baseTypeName(reqConceptName);
+                auto reqIt = userTypes.find(reqConceptBase);
+                bool isProved = false;
+                if (reqIt != userTypes.end() && reqIt->second.kind == UserTypeKind::Concept) {
+                    std::string resolvedCandidate = resolveTypeName(mapKey, false);
+                    isProved = std::ranges::any_of(reqIt->second.provees, [&](const ConceptProvee& c) {
+                        auto oldNamespaceStck = std::move(namespaceStack);
+                        namespaceStack = proof.namespacePath;
+                        bool res = resolveTypeName(c.proverName.value, false) == resolvedCandidate;
+                        namespaceStack = std::move(oldNamespaceStck);
+                        return res;
+                    });
+                }
+                if (!isProved) {
+                    failedConstraints.push_back({requiredConcept.pos, "missing required concept proof: " + requiredConcept.value});
+                } else {
+                    passedConstraints.push_back(requiredConcept.pos);
+                }
+            }
+            for (const auto& sig : b.signatures) {
+                if (!matchesSignature(sig, proof)) {
+                    failedConstraints.push_back({sig.name.pos, "missing matching method: " + sig.print()});
+                } else {
+                    passedConstraints.push_back(sig.name.pos);
+                }
+            }
+            for (const auto& sub : b.subblocks) {
+                if (!verifyBlock(std::pair(sub, std::nullopt))) {
+                    failedConstraints.push_back({sub.constraint.pos, "nested block constraint failed"});
+                } else {
+                    passedConstraints.push_back(sub.constraint.pos);
+                }
+            }
+            for (const auto& node : b.nodes) {
+                if (!testExpression(node)) {
+                    failedConstraints.push_back({get_pos(node), "expression failed"});
+                } else {
+                    passedConstraints.push_back(get_pos(node));
+                }
+            }
+            bool failed = false;
+            bool isAtLeast = false;
+            int requiredCount = -1;
+            if (b.constraint.value == "all_of") {
+                failed = !failedConstraints.empty();
+            } else if (b.constraint.value.ends_with("_of")) {
+                std::string val = b.constraint.value;
+                if (val.starts_with("at_least ")) {
+                    isAtLeast = true;
+                    val = val.substr(std::string("at_least ").length());
+                }
+                size_t pos = val.find("_of");
+                if (pos != std::string::npos) {
+                    std::string numStr = val.substr(0, pos);
+                    if (!numStr.empty() && std::all_of(numStr.begin(), numStr.end(), ::isdigit)) { requiredCount = std::stoi(numStr); }
+                }
+                if (isAtLeast)
+                    failed = (int)passedConstraints.size() < requiredCount;
+                else
+                    failed = (int)passedConstraints.size() != requiredCount;
+            }
+            if (failed && !block.second.has_value()) {
+                if (requiredCount >= 0) {
+                    cg_error(proof.proverName.pos, "failed to prove concept " + conceptName + " for type " + mapKey, "QC-C019");
+                    cg_note(block.first.constraint.pos, "due to this constraint block", true);
+                    cg_note(block.first.constraint.pos,
+                            (isAtLeast ? "less than " + std::to_string(requiredCount) + " constraints were fulfiled"
+                                       : "the amount of fulfiled constraints was not equal to " + std::to_string(requiredCount)) +
+                                "(amount of fulfilled constraints: " + std::to_string(passedConstraints.size()) + ")");
+                    cg_note(proof.proverName.pos, "failed constraints were:");
+                    for (auto& [failedConstraintPos, additionalMessage] : failedConstraints) {
+                        cg_note(failedConstraintPos, additionalMessage.has_value() ? ("    " + additionalMessage.value()) : "", true);
                     }
-                    if (!isProved) {
-                        failedConstraints.push_back({requiredConcept.pos, "missing required concept proof: " + requiredConcept.value});
-                    } else {
-                        passedConstraints.push_back(requiredConcept.pos);
+                    cg_note(proof.proverName.pos, "passed constraints were:");
+                    for (auto& passedConstraintPos : passedConstraints) { cg_note(passedConstraintPos, "", true); }
+
+                } else {
+                    cg_error(proof.proverName.pos, "failed to prove concept " + conceptName + " for type " + mapKey, "QC-C019");
+                    cg_note(block.first.constraint.pos, "due to this constraint block", true);
+                    cg_note(proof.proverName.pos, "failed constraints were:");
+                    for (auto& [failedConstraintPos, additionalMessage] : failedConstraints) {
+                        cg_note(failedConstraintPos, additionalMessage.has_value() ? ("    " + additionalMessage.value()) : "", true);
                     }
                 }
-                for (const auto& sig : b.signatures) {
-                    if (!matchesSignature(sig, userInfo, proof)) {
-                        failedConstraints.push_back({sig.name.pos, "missing matching method: " + sig.print()});
-                    } else {
-                        passedConstraints.push_back(sig.name.pos);
-                    }
-                }
-                for (const auto& sub : b.subblocks) {
-                    if (!verifyBlock(std::pair(sub, std::nullopt))) {
-                        failedConstraints.push_back({sub.constraint.pos, "nested block constraint failed"});
-                    } else {
-                        passedConstraints.push_back(sub.constraint.pos);
-                    }
-                }
-                for (const auto& node : b.nodes) {
-                    if (!testExpression(node)) {
-                        failedConstraints.push_back({get_pos(node), "expression failed"});
-                    } else {
-                        passedConstraints.push_back(get_pos(node));
-                    }
-                }
-                for (const auto& name : scopedParams) {
-                    locals.erase(name);
-                    varTypes.erase(name);
-                    volatileVars.erase(name);
-                }
-                bool failed = false;
-                bool isAtLeast = false;
-                int requiredCount = -1;
-                if (b.constraint.value == "all_of") {
-                    failed = !failedConstraints.empty();
-                } else if (b.constraint.value.ends_with("_of")) {
-                    std::string val = b.constraint.value;
-                    if (val.starts_with("at_least ")) {
-                        isAtLeast = true;
-                        val = val.substr(std::string("at_least ").length());
-                    }
-                    size_t pos = val.find("_of");
-                    if (pos != std::string::npos) {
-                        std::string numStr = val.substr(0, pos);
-                        if (!numStr.empty() && std::all_of(numStr.begin(), numStr.end(), ::isdigit)) { requiredCount = std::stoi(numStr); }
-                    }
-                    if (isAtLeast)
-                        failed = (int)passedConstraints.size() < requiredCount;
-                    else
-                        failed = (int)passedConstraints.size() != requiredCount;
-                }
-                if (failed && !block.second.has_value()) {
-                    if (requiredCount >= 0) {
-                        cg_error(proof.proverName.pos, "failed to prove concept " + conceptName + " for type " + mapKey, "QC-C019");
-                        cg_note(block.first.constraint.pos, "due to this constraint block", true);
-                        cg_note(block.first.constraint.pos,
-                                (isAtLeast ? "less than " + std::to_string(requiredCount) + " constraints were fulfilled"
-                                           : "the amount of fulfilled constraints was not equal to " + std::to_string(requiredCount)) +
-                                    " (amount of fulfilled constraints: " + std::to_string(passedConstraints.size()) + ")");
-                        cg_note(proof.proverName.pos, "failed constraints were:");
-                        for (auto& [failedConstraintPos, additionalMessage] : failedConstraints) {
-                            cg_note(failedConstraintPos, additionalMessage.has_value() ? ("    " + additionalMessage.value()) : "", true);
-                        }
-                        cg_note(proof.proverName.pos, "passed constraints were:");
-                        for (auto& passedConstraintPos : passedConstraints) { cg_note(passedConstraintPos, "", true); }
-                    } else {
-                        cg_error(proof.proverName.pos, "failed to prove concept " + conceptName + " for type " + mapKey, "QC-C019");
-                        cg_note(block.first.constraint.pos, "due to this constraint block", true);
-                        cg_note(proof.proverName.pos, "failed constraints were:");
-                        for (auto& [failedConstraintPos, additionalMessage] : failedConstraints) {
-                            cg_note(failedConstraintPos, additionalMessage.has_value() ? ("    " + additionalMessage.value()) : "", true);
-                        }
-                    }
-                }
-                if (block.second.has_value()) return !failed;
-                return !failed;
-            };
-            bool allConceptBlocksPassed = true;
-            for (std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block : conceptInfo.blocks) {
-                bool blockPassed = verifyBlock(block);
-                if (!blockPassed && !block.second.has_value()) { allConceptBlocksPassed = false; }
-                if (blockPassed || block.second.has_value()) {
-                    if (userInfo.kind == UserTypeKind::Class) {
-                        for (auto& proofMethod : proof.additionalProof) {
-                            userInfo.classMethods.push_back(proofMethod);
-                            size_t newIdx = userInfo.classMethods.size() - 1;
-                            if (!proofMethod.generics.empty()) {
-                                if (!proofMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
+            }
+            if (block.second.has_value()) return !failed;
+            return true;
+        };
+        for (std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block : conceptInfo.blocks) {
+            bool blockPassed = verifyBlock(block);
+            if (blockPassed || block.second.has_value()) {
+                if (userInfo && userInfo->kind == UserTypeKind::Class) {
+                    for (auto& proofMethod : proof.additionalProof) {
+                        userInfo->classMethods.push_back(proofMethod);
+                        size_t newIdx = userInfo->classMethods.size() - 1;
+                        if (!proofMethod.generics.empty()) {
+                            if (!proofMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
+                        } else {
+                            std::string methodName = resolveTypeName(mapKey, false) + (proofMethod.is_static ? "::" : "_") +
+                                                     proofMethod.name_tok.value;
+                            if (proofMethod.is_static) {
+                                functionDefs[methodName] = funcDefFromClassMethod(proofMethod, mapKey, "::");
+                                emitFuncDef(*functionDefs[methodName]);
+                                continue;
+                            }
+                            std::vector<llvm::Type*> paramTypes;
+                            paramTypes.push_back(llvm::PointerType::get(context, 0));
+                            llvm::FunctionType* baseFuncTy = nullptr;
+                            bool savedDeducingReturn = deducingReturn;
+                            std::string savedRetConcept = returnConcept;
+                            if (proofMethod.return_types.size() != 0 &&
+                                userTypes.contains(baseTypeName(resolveTypeName(proofMethod.return_types[0].value))) &&
+                                userTypes.at(baseTypeName(resolveTypeName(proofMethod.return_types[0].value))).kind == UserTypeKind::Concept) {
+                                deducingReturn = true;
+                                returnConcept = proofMethod.return_types[0].value;
+                                baseFuncTy = llvmFuncTypeFor({Token(proofMethod.return_types[0].type, "void", proofMethod.return_types[0].pos)},
+                                                             proofMethod.params);
                             } else {
-                                std::string methodName = resolveTypeName(mapKey, false) + (proofMethod.is_static ? "::" : "_") +
-                                                         proofMethod.name_tok.value;
-                                if (proofMethod.is_static) {
-                                    functionDefs[methodName] = funcDefFromClassMethod(proofMethod, mapKey, "::");
-                                    emitFuncDef(*functionDefs[methodName]);
-                                    continue;
+                                deducingReturn = false;
+                                returnConcept = "";
+                                baseFuncTy = llvmFuncTypeFor(proofMethod.return_types, proofMethod.params);
+                            }
+                            for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
+                            llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
+                            llvm::Function* fn = module->getFunction(methodName);
+                            if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, methodName, module); }
+                            functionDefs[methodName] = funcDefFromClassMethod(proofMethod, mapKey, "_");
+                            classMethods[mapKey][proofMethod.name_tok.value].push_back(fn);
+                            llvm::Function* currentTarget = fn;
+                            if (!proofMethod.modifiers.empty()) {
+                                std::string implName = "_impl_" + methodName;
+                                currentTarget = llvm::Function::Create(fn->getFunctionType(), llvm::Function::InternalLinkage, implName, module);
+                            }
+                            llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", currentTarget);
+                            builder->SetInsertPoint(entry);
+                            auto oldThis = currentThis;
+                            auto oldClassName = currentClassName;
+                            auto oldFunction = currentFunction;
+                            llvm::DISubprogram* oldSubprogram = currentSubprogram;
+                            llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
+                            if (config.debug_symbols) {
+                                setupDebugFunction(fn, proofMethod.name_tok.value, proofMethod.name_tok.pos);
+                                setDebugLocation(proofMethod.name_tok.pos);
+                            }
+                            enterScope();
+                            currentThis = currentTarget->getArg(0);
+                            if (config.debug_symbols && currentSubprogram) {
+                                llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
+                                    currentSubprogram, "this", 1, getDebugFile(proofMethod.name_tok.pos.file_id),
+                                    getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"), true);
+                                diBuilder->insertDbgValueIntrinsic(
+                                    currentThis, debugParam, diBuilder->createExpression(),
+                                    llvm::DILocation::get(builder->getContext(), getLineNoFromPos(proofMethod.name_tok.pos), 0, currentSubprogram),
+                                    builder->GetInsertBlock());
+                            }
+                            volatileVars["this"] = false;
+                            varTypes["this"] = resolveTypeName(mapKey, false) + "*";
+                            currentClassName = resolveTypeName(mapKey, false);
+                            currentFunction = currentTarget;
+                            for (size_t i = 0; i < proofMethod.params.size(); i++) {
+                                auto& param = proofMethod.params[i];
+                                llvm::Type* paramTy;
+                                std::string typeDescriptor;
+                                if (param.signature.has_value()) {
+                                    paramTy = llvm::PointerType::get(context, 0);
+                                    typeDescriptor = "fn";
+                                } else {
+                                    typeDescriptor = resolveTypeName(param.type.value, false);
+                                    paramTy = llvmTypeFor(typeDescriptor);
                                 }
-                                std::vector<llvm::Type*> paramTypes;
-                                paramTypes.push_back(llvm::PointerType::get(context, 0));
-                                llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(proofMethod.return_types, proofMethod.params);
-                                for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
-                                llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
-                                llvm::Function* fn = module->getFunction(methodName);
-                                if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, methodName, module); }
-                                functionDefs[methodName] = funcDefFromClassMethod(proofMethod, mapKey, "_");
-                                classMethods[mapKey][proofMethod.name_tok.value].push_back(fn);
-                                llvm::Function* currentTarget = fn;
-                                if (!proofMethod.modifiers.empty()) {
-                                    std::string implName = "_impl_" + methodName;
-                                    currentTarget = llvm::Function::Create(fn->getFunctionType(), llvm::Function::InternalLinkage, implName, module);
-                                }
-                                llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", currentTarget);
-                                builder->SetInsertPoint(entry);
-                                auto oldThis = currentThis;
-                                auto oldClassName = currentClassName;
-                                auto oldFunction = currentFunction;
-                                llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                                llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
-                                if (config.debug_symbols) {
-                                    setupDebugFunction(fn, proofMethod.name_tok.value, proofMethod.name_tok.pos);
-                                    setDebugLocation(proofMethod.name_tok.pos);
-                                }
-                                enterScope();
-                                currentThis = currentTarget->getArg(0);
+                                llvm::AllocaInst* alloc = createEntryAlloca(param.name.value, paramTy);
+                                builder->CreateStore(currentTarget->getArg(i + 1), alloc);
                                 if (config.debug_symbols && currentSubprogram) {
                                     llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                        currentSubprogram, "this", 1, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                        getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"), true);
-                                    diBuilder->insertDbgValueIntrinsic(currentThis, debugParam, diBuilder->createExpression(),
+                                        currentSubprogram, param.name.value, i + 2, getDebugFile(proofMethod.name_tok.pos.file_id),
+                                        getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(param.type.value), true);
+                                    diBuilder->insertDbgValueIntrinsic(currentTarget->getArg(i + 1), debugParam, diBuilder->createExpression(),
                                                                        llvm::DILocation::get(builder->getContext(),
                                                                                              getLineNoFromPos(proofMethod.name_tok.pos), 0,
                                                                                              currentSubprogram),
                                                                        builder->GetInsertBlock());
                                 }
-                                volatileVars["this"] = false;
-                                varTypes["this"] = resolveTypeName(mapKey, false) + "*";
-                                currentClassName = resolveTypeName(mapKey, false);
-                                currentFunction = currentTarget;
-                                for (size_t i = 0; i < proofMethod.params.size(); i++) {
-                                    auto& param = proofMethod.params[i];
-                                    llvm::Type* paramTy;
-                                    std::string typeDescriptor;
-                                    if (param.signature.has_value()) {
-                                        paramTy = llvm::PointerType::get(context, 0);
-                                        typeDescriptor = "fn";
-                                    } else {
-                                        typeDescriptor = resolveTypeName(param.type.value, false);
-                                        paramTy = llvmTypeFor(typeDescriptor);
+                                locals[param.name.value] = alloc;
+                                varTypes[param.name.value] = typeDescriptor;
+                                volatileVars[param.name.value] = param.isVolatile;
+                            }
+                            if (proofMethod.body) { emitStmt(proofMethod.body); }
+                            if (!builder->GetInsertBlock()->hasTerminator()) {
+                                if (currentTarget->getReturnType()->isVoidTy()) {
+                                    builder->CreateRetVoid();
+                                } else {
+                                    builder->CreateRet(llvm::Constant::getNullValue(currentTarget->getReturnType()));
+                                }
+                            }
+                            currentThis = oldThis;
+                            currentClassName = oldClassName;
+                            currentFunction = oldFunction;
+                            exitScope();
+                            currentSubprogram = oldSubprogram;
+                            builder->SetCurrentDebugLocation(oldDebugLoc);
+                            if (!proofMethod.modifiers.empty()) {
+                                llvm::FunctionType* fTy = fn->getFunctionType();
+                                for (int i = (int)proofMethod.modifiers.size() - 1; i >= 0; --i) {
+                                    Token modTok = proofMethod.modifiers[i];
+                                    if (!modifiers.count(modTok.value)) {
+                                        cg_error(modTok.pos, "unknown modifier '" + modTok.value + "'", "QC-S112");
+                                        addTypeNotes(modTok.value, modTok.pos, UserTypeKind::Modifier);
+                                        continue;
                                     }
-                                    llvm::AllocaInst* alloc = createEntryAlloca(param.name.value, paramTy);
-                                    builder->CreateStore(currentTarget->getArg(i + 1), alloc);
+                                    ModifierInfo& modInfo = modifiers[modTok.value];
+                                    bool isOutermost = (i == 0);
+                                    std::string layerName = isOutermost ? methodName : ("_mod_" + std::to_string(i) + "_" + methodName);
+                                    auto linkage = isOutermost ? llvm::Function::WeakODRLinkage : llvm::Function::InternalLinkage;
+                                    std::string proceedName = "_proceed_" + std::to_string(i) + "_" + methodName;
+                                    llvm::Function* proceedFunc = synthesizeProceed(proceedName, currentTarget, modInfo.onReturn,
+                                                                                    *funcDefFromClassMethod(proofMethod, mapKey, "_"));
+                                    llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
+                                    if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
+                                    auto savedDefers = defersStack;
+                                    auto savedErrdefers = errdefersStack;
+                                    llvm::DISubprogram* oldSubprogram = currentSubprogram;
+                                    llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
+                                    if (config.debug_symbols) {
+                                        setupDebugFunction(fn, proofMethod.name_tok.value, proofMethod.name_tok.pos);
+                                        setDebugLocation(proofMethod.name_tok.pos);
+                                    }
+                                    defersStack.clear();
+                                    errdefersStack.clear();
+                                    enterScope();
+                                    llvm::IRBuilderBase::InsertPointGuard guard(*builder);
+                                    auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
+                                    builder->SetInsertPoint(entryBB);
+                                    auto* prevFunction = currentFunction;
+                                    auto prevThis = currentThis;
+                                    currentFunction = layerFunc;
+                                    currentThis = layerFunc->getArg(0);
                                     if (config.debug_symbols && currentSubprogram) {
                                         llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                            currentSubprogram, param.name.value, i + 2, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                            getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(param.type.value), true);
-                                        diBuilder->insertDbgValueIntrinsic(currentTarget->getArg(i + 1), debugParam, diBuilder->createExpression(),
+                                            currentSubprogram, "this", 1, getDebugFile(proofMethod.name_tok.pos.file_id),
+                                            getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"), true);
+                                        diBuilder->insertDbgValueIntrinsic(currentThis, debugParam, diBuilder->createExpression(),
                                                                            llvm::DILocation::get(builder->getContext(),
                                                                                                  getLineNoFromPos(proofMethod.name_tok.pos), 0,
                                                                                                  currentSubprogram),
                                                                            builder->GetInsertBlock());
                                     }
-                                    locals[param.name.value] = alloc;
-                                    varTypes[param.name.value] = typeDescriptor;
-                                    volatileVars[param.name.value] = param.isVolatile;
-                                }
-                                if (proofMethod.body) { emitStmt(proofMethod.body); }
-                                if (!builder->GetInsertBlock()->hasTerminator()) {
-                                    if (currentTarget->getReturnType()->isVoidTy()) {
-                                        builder->CreateRetVoid();
-                                    } else {
-                                        builder->CreateRet(llvm::Constant::getNullValue(currentTarget->getReturnType()));
-                                    }
-                                }
-                                currentThis = oldThis;
-                                currentClassName = oldClassName;
-                                currentFunction = oldFunction;
-                                exitScope();
-                                currentSubprogram = oldSubprogram;
-                                builder->SetCurrentDebugLocation(oldDebugLoc);
-                                if (!proofMethod.modifiers.empty()) {
-                                    llvm::FunctionType* fTy = fn->getFunctionType();
-                                    for (int i = (int)proofMethod.modifiers.size() - 1; i >= 0; --i) {
-                                        Token modTok = proofMethod.modifiers[i];
-                                        if (!modifiers.count(modTok.value)) {
-                                            cg_error(modTok.pos, "unknown modifier '" + modTok.value + "'", "QC-S112");
-                                            addTypeNotes(modTok.value, modTok.pos, UserTypeKind::Modifier);
-                                            continue;
-                                        }
-                                        ModifierInfo& modInfo = modifiers[modTok.value];
-                                        bool isOutermost = (i == 0);
-                                        std::string layerName = isOutermost ? methodName : ("_mod_" + std::to_string(i) + "_" + methodName);
-                                        auto linkage = isOutermost ? llvm::Function::WeakODRLinkage : llvm::Function::InternalLinkage;
-                                        std::string proceedName = "_proceed_" + std::to_string(i) + "_" + methodName;
-                                        llvm::Function* proceedFunc = synthesizeProceed(proceedName, currentTarget, modInfo.onReturn,
-                                                                                        *funcDefFromClassMethod(proofMethod, mapKey, "_"));
-                                        llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
-                                        if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
-                                        auto savedDefers = defersStack;
-                                        auto savedErrdefers = errdefersStack;
-                                        llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                                        llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
-                                        if (config.debug_symbols) {
-                                            setupDebugFunction(fn, proofMethod.name_tok.value, proofMethod.name_tok.pos);
-                                            setDebugLocation(proofMethod.name_tok.pos);
-                                        }
-                                        defersStack.clear();
-                                        errdefersStack.clear();
-                                        enterScope();
-                                        llvm::IRBuilderBase::InsertPointGuard guard(*builder);
-                                        auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
-                                        builder->SetInsertPoint(entryBB);
-                                        auto* prevFunction = currentFunction;
-                                        auto prevThis = currentThis;
-                                        currentFunction = layerFunc;
-                                        currentThis = layerFunc->getArg(0);
+                                    varTypes["this"] = resolveTypeName(mapKey, false) + "*";
+                                    std::vector<llvm::Value*> forwardArgs;
+                                    forwardArgs.push_back(currentThis);
+                                    for (size_t pIdx = 0; pIdx < proofMethod.params.size(); pIdx++) {
+                                        auto& param = proofMethod.params[pIdx];
+                                        llvm::Value* argVal = layerFunc->getArg(pIdx + 1);
+                                        argVal->setName(param.name.value);
                                         if (config.debug_symbols && currentSubprogram) {
                                             llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                currentSubprogram, "this", 1, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                                getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"), true);
-                                            diBuilder->insertDbgValueIntrinsic(currentThis, debugParam, diBuilder->createExpression(),
+                                                currentSubprogram, param.name.value, pIdx + 2, getDebugFile(proofMethod.name_tok.pos.file_id),
+                                                getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(param.type.value), true);
+                                            diBuilder->insertDbgValueIntrinsic(argVal, debugParam, diBuilder->createExpression(),
                                                                                llvm::DILocation::get(builder->getContext(),
                                                                                                      getLineNoFromPos(proofMethod.name_tok.pos), 0,
                                                                                                      currentSubprogram),
                                                                                builder->GetInsertBlock());
                                         }
-                                        varTypes["this"] = resolveTypeName(mapKey, false) + "*";
-                                        std::vector<llvm::Value*> forwardArgs;
-                                        forwardArgs.push_back(currentThis);
-                                        for (size_t pIdx = 0; pIdx < proofMethod.params.size(); pIdx++) {
-                                            auto& param = proofMethod.params[pIdx];
-                                            llvm::Value* argVal = layerFunc->getArg(pIdx + 1);
-                                            argVal->setName(param.name.value);
-                                            if (config.debug_symbols && currentSubprogram) {
-                                                llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                    currentSubprogram, param.name.value, pIdx + 2, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                                    getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(param.type.value), true);
-                                                diBuilder->insertDbgValueIntrinsic(argVal, debugParam, diBuilder->createExpression(),
-                                                                                   llvm::DILocation::get(builder->getContext(),
-                                                                                                         getLineNoFromPos(proofMethod.name_tok.pos),
-                                                                                                         0, currentSubprogram),
-                                                                                   builder->GetInsertBlock());
-                                            }
-                                            auto* alloca = createEntryAlloca(param.name.value, argVal->getType());
-                                            builder->CreateStore(argVal, alloca);
-                                            locals[param.name.value] = alloca;
-                                            varTypes[param.name.value] = param.signature.has_value() ? "fn"
-                                                                                                     : resolveTypeName(param.type.value, false);
-                                            forwardArgs.push_back(argVal);
-                                        }
-                                        functions["proceed"] = proceedFunc;
-                                        if (modInfo.onCall) {
-                                            emitStmt(modInfo.onCall);
-                                        } else {
-                                            if (fTy->getReturnType()->isVoidTy()) {
-                                                builder->CreateCall(proceedFunc, forwardArgs);
-                                                builder->CreateRetVoid();
-                                            } else {
-                                                llvm::Value* retVal = builder->CreateCall(proceedFunc, forwardArgs);
-                                                builder->CreateRet(retVal);
-                                            }
-                                        }
-                                        if (!builder->GetInsertBlock()->hasTerminator()) {
-                                            if (fTy->getReturnType()->isVoidTy()) {
-                                                builder->CreateRetVoid();
-                                            } else {
-                                                builder->CreateRet(llvm::ConstantAggregateZero::get(fTy->getReturnType()));
-                                            }
-                                        }
-                                        currentFunction = prevFunction;
-                                        currentThis = prevThis;
-                                        functions.erase("proceed");
-                                        currentSubprogram = oldSubprogram;
-                                        builder->SetCurrentDebugLocation(oldDebugLoc);
-                                        exitScope();
-                                        defersStack = savedDefers;
-                                        errdefersStack = savedErrdefers;
-                                        currentTarget = layerFunc;
+                                        auto* alloca = createEntryAlloca(param.name.value, argVal->getType());
+                                        builder->CreateStore(argVal, alloca);
+                                        locals[param.name.value] = alloca;
+                                        varTypes[param.name.value] = param.signature.has_value() ? "fn" : resolveTypeName(param.type.value, false);
+                                        forwardArgs.push_back(argVal);
                                     }
+                                    functions["proceed"] = proceedFunc;
+                                    if (modInfo.onCall) {
+                                        emitStmt(modInfo.onCall);
+                                    } else {
+                                        if (fTy->getReturnType()->isVoidTy()) {
+                                            builder->CreateCall(proceedFunc, forwardArgs);
+                                            builder->CreateRetVoid();
+                                        } else {
+                                            llvm::Value* retVal = builder->CreateCall(proceedFunc, forwardArgs);
+                                            builder->CreateRet(retVal);
+                                        }
+                                    }
+                                    if (!builder->GetInsertBlock()->hasTerminator()) {
+                                        if (fTy->getReturnType()->isVoidTy()) {
+                                            builder->CreateRetVoid();
+                                        } else {
+                                            builder->CreateRet(llvm::ConstantAggregateZero::get(fTy->getReturnType()));
+                                        }
+                                    }
+                                    currentFunction = prevFunction;
+                                    currentThis = prevThis;
+                                    functions.erase("proceed");
+                                    currentSubprogram = oldSubprogram;
+                                    builder->SetCurrentDebugLocation(oldDebugLoc);
+                                    exitScope();
+                                    defersStack = savedDefers;
+                                    errdefersStack = savedErrdefers;
+                                    deducingReturn = savedDeducingReturn;
+                                    returnConcept = savedRetConcept;
+                                    currentTarget = layerFunc;
                                 }
                             }
                         }
-                    } else {
-                        for (auto& proofMethod : proof.additionalProof) {
-                            std::string methodName = mapKey + "_" + proofMethod.name_tok.value;
-                            ClassMethodInfo concreteMethod = proofMethod;
-                            for (auto& param : concreteMethod.params) {
-                                if (param.type.value == "Self") { param.type.value = mapKey + "*"; }
-                            }
-                            for (auto& ret : concreteMethod.return_types) {
-                                if (ret.value == "Self") { ret.value = mapKey + "*"; }
-                            }
-                            FuncDefNode* funcNode = funcDefFromClassMethod(concreteMethod, mapKey, "_");
-                            functionDefs[methodName] = funcNode;
-                            if (!concreteMethod.generics.empty()) { continue; }
-                            emitFuncDef(*funcNode);
+                    }
+                } else {
+                    for (auto& proofMethod : proof.additionalProof) {
+                        std::string methodName = mapKey + "_" + proofMethod.name_tok.value;
+                        ClassMethodInfo concreteMethod = proofMethod;
+                        for (auto& param : concreteMethod.params) {
+                            if (param.type.value == "Self") { param.type.value = mapKey + "*"; }
                         }
+                        for (auto& ret : concreteMethod.return_types) {
+                            if (ret.value == "Self") { ret.value = mapKey + "*"; }
+                        }
+                        FuncDefNode* funcNode = funcDefFromClassMethod(concreteMethod, mapKey, "_");
+                        functionDefs[methodName] = funcNode;
+                        if (!concreteMethod.generics.empty()) { continue; }
+                        emitFuncDef(*funcNode);
                     }
                 }
-                if (!blockPassed && block.second.has_value()) {
+            }
+            if (!blockPassed) {
+                if (block.second.has_value()) {
                     auto& defaultBlock = block.second.value();
-                    std::string targetModifier = (userInfo.kind == UserTypeKind::Class) ? "class" : "else";
+                    std::string targetModifier = (userInfo && userInfo->kind == UserTypeKind::Class) ? "class" : "else";
                     for (auto& [modifierTok, defaultMethod] : defaultBlock.definitions) {
                         if (modifierTok.value == targetModifier) {
                             std::string methodName = defaultMethod.name_tok.value;
@@ -5065,23 +5342,32 @@ class LLVMCompiler {
                                 for (auto& ret : concreteMethod.return_types) {
                                     if (ret.value == "Self") { ret.value = mapKey + "*"; }
                                 }
-                                if (userInfo.kind == UserTypeKind::Class) {
-                                    userInfo.classMethods.push_back(concreteMethod);
-                                    size_t newIdx = userInfo.classMethods.size() - 1;
+                                if (userInfo && userInfo->kind == UserTypeKind::Class) {
+                                    userInfo->classMethods.push_back(concreteMethod);
+                                    size_t newIdx = userInfo->classMethods.size() - 1;
                                     if (!concreteMethod.generics.empty()) {
                                         if (!concreteMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
                                     } else {
                                         std::string mangledName = mapKey + "_" + concreteMethod.name_tok.value;
-                                        std::string methodName = resolveTypeName(mapKey, false) + (concreteMethod.is_static ? "::" : "_") +
-                                                                 concreteMethod.name_tok.value;
-                                        if (concreteMethod.is_static) {
-                                            functionDefs[methodName] = funcDefFromClassMethod(concreteMethod, mapKey, "::");
-                                            emitFuncDef(*functionDefs[methodName]);
-                                            continue;
-                                        }
                                         std::vector<llvm::Type*> paramTypes;
                                         paramTypes.push_back(llvm::PointerType::get(context, 0));
-                                        llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(concreteMethod.return_types, concreteMethod.params);
+                                        llvm::FunctionType* baseFuncTy = nullptr;
+                                        bool savedDeducingReturn = deducingReturn;
+                                        std::string savedRetConcept = returnConcept;
+                                        if (concreteMethod.return_types.size() != 0 &&
+                                            userTypes.contains(baseTypeName(resolveTypeName(concreteMethod.return_types[0].value))) &&
+                                            userTypes.at(baseTypeName(resolveTypeName(concreteMethod.return_types[0].value))).kind ==
+                                                UserTypeKind::Concept) {
+                                            deducingReturn = true;
+                                            returnConcept = concreteMethod.return_types[0].value;
+                                            baseFuncTy = llvmFuncTypeFor(
+                                                {Token(concreteMethod.return_types[0].type, "void", concreteMethod.return_types[0].pos)},
+                                                concreteMethod.params);
+                                        } else {
+                                            deducingReturn = false;
+                                            returnConcept = "";
+                                            baseFuncTy = llvmFuncTypeFor(concreteMethod.return_types, concreteMethod.params);
+                                        }
                                         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
                                         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
                                         llvm::Function* fn = module->getFunction(mangledName);
@@ -5263,6 +5549,8 @@ class LLVMCompiler {
                                                 builder->SetCurrentDebugLocation(oldDebugLoc);
                                                 exitScope();
                                                 defersStack = savedDefers;
+                                                deducingReturn = savedDeducingReturn;
+                                                returnConcept = savedRetConcept;
                                                 errdefersStack = savedErrdefers;
                                                 currentTarget = layerFunc;
                                             }
@@ -5280,624 +5568,9 @@ class LLVMCompiler {
                     }
                 }
             }
-            namespaceStack = oldNamespaceStack;
         }
-    }
-    void proveConceptsForTypeInfo(std::string mapKey, UserTypeInfo info) {
-        if (info.provees.empty()) return;
-        for (auto& proof : info.provees) {
-            auto oldNamespaceStack = std::move(namespaceStack);
-            namespaceStack = proof.namespacePath;
-            std::string conceptName = proof.conceptName.value;
-            auto [conceptInfo, exists] = genericiseOrFindConcept(resolveTypeName(conceptName, false));
-            if (!exists) {
-                cg_error(proof.conceptName.pos, "Unknown concept '" + conceptName + "'", "QC-C020");
-                addTypeNotes(conceptName, proof.conceptName.pos, UserTypeKind::Concept);
-                continue;
-            }
-            std::unordered_set<std::string> additionalProofNames;
-            for (auto& proofMethod : proof.additionalProof) { additionalProofNames.insert(proofMethod.name_tok.value); }
-            auto alreadyDefd = [&](const std::string& methodName, const std::vector<Parameter>& sigParams) -> bool {
-                std::string mangledName = mapKey + "_" + methodName;
-                auto it = functionDefs.find(mangledName);
-                if (it == functionDefs.end()) { return false; }
-                FuncDefNode* funcNode = it->second;
-                if (!funcNode) return false;
-                if (funcNode->params.size() != sigParams.size()) { return false; }
-                auto actualParamIt = funcNode->params.begin();
-                for (size_t i = 0; i < sigParams.size(); ++i, ++actualParamIt) {
-                    std::string expectedType = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
-                    std::string actualType = (actualParamIt->type.value == "Self") ? mapKey + "*" : actualParamIt->type.value;
-                    if (resolveTypeName(expectedType, false) != resolveTypeName(actualType, false)) { return false; }
-                }
-                return true;
-            };
-            auto matchesSignature = [&](const ConceptInfo::FunctionSignature& sig, const UserTypeInfo& targetType,
-                                        const ConceptProvee& proof) -> bool {
-                std::string methodName = sig.name.value;
-                auto matchesParams = [&](const std::vector<Parameter>& sigParams, const std::vector<Parameter>& targetParams) {
-                    if (sigParams.size() != targetParams.size()) return false;
-                    for (size_t i = 0; i < sigParams.size(); ++i) {
-                        std::string sigParamTy = (sigParams[i].type.value == "Self") ? mapKey + "*" : sigParams[i].type.value;
-                        std::string targetParamTy = (targetParams[i].type.value == "Self") ? mapKey + "*" : targetParams[i].type.value;
-                        if (resolveTypeName(sigParamTy, false) != resolveTypeName(targetParamTy, false)) return false;
-                    }
-                    return true;
-                };
-                for (auto& method : targetType.classMethods) {
-                    if (method.name_tok.value == methodName && matchesParams(sig.params, method.params)) { return true; }
-                }
-                for (auto& proofMethod : proof.additionalProof) {
-                    if (proofMethod.name_tok.value == methodName && matchesParams(sig.params, proofMethod.params)) { return true; }
-                }
-                if (alreadyDefd(methodName, sig.params)) { return true; }
-                return false;
-            };
-            std::function<bool(const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>&)> verifyBlock =
-                [&](const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block) -> bool {
-                auto b = block.first;
-                for (auto& param : b.params) {
-                    std::string param_type_name;
-                    if (param.first == "Proving") {
-                        param_type_name = mapKey;
-                    } else if (param.first == "Self") {
-                        param_type_name = mapKey + "*";
-                    } else {
-                        param_type_name = resolveTypeName(param.first, false);
-                    }
-
-                    locals[param.second] = createEntryAlloca(param.second, llvmTypeFor(param_type_name));
-                    varTypes[param.second] = param_type_name;
-                    volatileVars[param.second] = false;
-                }
-                std::vector<std::pair<Position, std::optional<std::string>>> failedConstraints;
-                std::vector<Position> passedConstraints;
-                for (const Token& requiredConcept : b.requiredConcepts) {
-                    std::string reqConceptName = resolveTypeName(requiredConcept.value, false);
-                    std::string reqConceptBase = baseTypeName(reqConceptName);
-                    auto reqIt = userTypes.find(reqConceptBase);
-                    bool isProved = false;
-                    if (reqIt != userTypes.end() && reqIt->second.kind == UserTypeKind::Concept) {
-                        std::string resolvedCandidate = resolveTypeName(mapKey, false);
-                        isProved = std::ranges::any_of(reqIt->second.provees, [&](const ConceptProvee& c) {
-                            auto oldNamespaceStck = std::move(namespaceStack);
-                            namespaceStack = proof.namespacePath;
-                            bool res = resolveTypeName(c.proverName.value, false) == resolvedCandidate;
-                            namespaceStack = std::move(oldNamespaceStck);
-                            return res;
-                        });
-                    }
-                    if (!isProved) {
-                        failedConstraints.push_back({requiredConcept.pos, "missing required concept proof: " + requiredConcept.value});
-                    } else {
-                        passedConstraints.push_back(requiredConcept.pos);
-                    }
-                }
-                for (const auto& sig : b.signatures) {
-                    if (!matchesSignature(sig, info, proof)) {
-                        failedConstraints.push_back({sig.name.pos, "missing matching method: " + sig.print()});
-                    } else {
-                        passedConstraints.push_back(sig.name.pos);
-                    }
-                }
-                for (const auto& sub : b.subblocks) {
-                    if (!verifyBlock(std::pair(sub, std::nullopt))) {
-                        failedConstraints.push_back({sub.constraint.pos, "nested block constraint failed"});
-                    } else {
-                        passedConstraints.push_back(sub.constraint.pos);
-                    }
-                }
-                for (const auto& node : b.nodes) {
-                    if (!testExpression(node)) {
-                        failedConstraints.push_back({get_pos(node), "expression failed"});
-                    } else {
-                        passedConstraints.push_back(get_pos(node));
-                    }
-                }
-                bool failed = false;
-                bool isAtLeast = false;
-                int requiredCount = -1;
-                if (b.constraint.value == "all_of") {
-                    failed = !failedConstraints.empty();
-                } else if (b.constraint.value.ends_with("_of")) {
-                    std::string val = b.constraint.value;
-                    if (val.starts_with("at_least ")) {
-                        isAtLeast = true;
-                        val = val.substr(std::string("at_least ").length());
-                    }
-                    size_t pos = val.find("_of");
-                    if (pos != std::string::npos) {
-                        std::string numStr = val.substr(0, pos);
-                        if (!numStr.empty() && std::all_of(numStr.begin(), numStr.end(), ::isdigit)) { requiredCount = std::stoi(numStr); }
-                    }
-                    if (isAtLeast)
-                        failed = (int)passedConstraints.size() < requiredCount;
-                    else
-                        failed = (int)passedConstraints.size() != requiredCount;
-                }
-                if (failed && !block.second.has_value()) {
-                    if (requiredCount >= 0) {
-                        cg_error(proof.proverName.pos, "failed to prove concept " + conceptName + " for type " + mapKey, "QC-C019");
-                        cg_note(block.first.constraint.pos, "due to this constraint block", true);
-                        cg_note(block.first.constraint.pos,
-                                (isAtLeast ? "less than " + std::to_string(requiredCount) + " constraints were fulfiled"
-                                           : "the amount of fulfiled constraints was not equal to " + std::to_string(requiredCount)) +
-                                    "(amount of fulfilled constraints: " + std::to_string(passedConstraints.size()) + ")");
-                        cg_note(proof.proverName.pos, "failed constraints were:");
-                        for (auto& [failedConstraintPos, additionalMessage] : failedConstraints) {
-                            cg_note(failedConstraintPos, additionalMessage.has_value() ? ("    " + additionalMessage.value()) : "", true);
-                        }
-                        cg_note(proof.proverName.pos, "passed constraints were:");
-                        for (auto& passedConstraintPos : passedConstraints) { cg_note(passedConstraintPos, "", true); }
-
-                    } else {
-                        cg_error(proof.proverName.pos, "failed to prove concept " + conceptName + " for type " + mapKey, "QC-C019");
-                        cg_note(block.first.constraint.pos, "due to this constraint block", true);
-                        cg_note(proof.proverName.pos, "failed constraints were:");
-                        for (auto& [failedConstraintPos, additionalMessage] : failedConstraints) {
-                            cg_note(failedConstraintPos, additionalMessage.has_value() ? ("    " + additionalMessage.value()) : "", true);
-                        }
-                    }
-                }
-                if (block.second.has_value()) return !failed;
-                return true;
-            };
-            for (std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block : conceptInfo.blocks) {
-                bool blockPassed = verifyBlock(block);
-                if (blockPassed || block.second.has_value()) {
-                    if (info.kind == UserTypeKind::Class) {
-                        for (auto& proofMethod : proof.additionalProof) {
-                            info.classMethods.push_back(proofMethod);
-                            size_t newIdx = info.classMethods.size() - 1;
-                            if (!proofMethod.generics.empty()) {
-                                if (!proofMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
-                            } else {
-                                std::string methodName = resolveTypeName(mapKey, false) + (proofMethod.is_static ? "::" : "_") +
-                                                         proofMethod.name_tok.value;
-                                if (proofMethod.is_static) {
-                                    functionDefs[methodName] = funcDefFromClassMethod(proofMethod, mapKey, "::");
-                                    emitFuncDef(*functionDefs[methodName]);
-                                    continue;
-                                }
-                                std::vector<llvm::Type*> paramTypes;
-                                paramTypes.push_back(llvm::PointerType::get(context, 0));
-                                llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(proofMethod.return_types, proofMethod.params);
-                                for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
-                                llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
-                                llvm::Function* fn = module->getFunction(methodName);
-                                if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, methodName, module); }
-                                functionDefs[methodName] = funcDefFromClassMethod(proofMethod, mapKey, "_");
-                                classMethods[mapKey][proofMethod.name_tok.value].push_back(fn);
-                                llvm::Function* currentTarget = fn;
-                                if (!proofMethod.modifiers.empty()) {
-                                    std::string implName = "_impl_" + methodName;
-                                    currentTarget = llvm::Function::Create(fn->getFunctionType(), llvm::Function::InternalLinkage, implName, module);
-                                }
-                                llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", currentTarget);
-                                builder->SetInsertPoint(entry);
-                                auto oldThis = currentThis;
-                                auto oldClassName = currentClassName;
-                                auto oldFunction = currentFunction;
-                                llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                                llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
-                                if (config.debug_symbols) {
-                                    setupDebugFunction(fn, proofMethod.name_tok.value, proofMethod.name_tok.pos);
-                                    setDebugLocation(proofMethod.name_tok.pos);
-                                }
-                                enterScope();
-                                currentThis = currentTarget->getArg(0);
-                                if (config.debug_symbols && currentSubprogram) {
-                                    llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                        currentSubprogram, "this", 1, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                        getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"), true);
-                                    diBuilder->insertDbgValueIntrinsic(currentThis, debugParam, diBuilder->createExpression(),
-                                                                       llvm::DILocation::get(builder->getContext(),
-                                                                                             getLineNoFromPos(proofMethod.name_tok.pos), 0,
-                                                                                             currentSubprogram),
-                                                                       builder->GetInsertBlock());
-                                }
-                                volatileVars["this"] = false;
-                                varTypes["this"] = resolveTypeName(mapKey, false) + "*";
-                                currentClassName = resolveTypeName(mapKey, false);
-                                currentFunction = currentTarget;
-                                for (size_t i = 0; i < proofMethod.params.size(); i++) {
-                                    auto& param = proofMethod.params[i];
-                                    llvm::Type* paramTy;
-                                    std::string typeDescriptor;
-                                    if (param.signature.has_value()) {
-                                        paramTy = llvm::PointerType::get(context, 0);
-                                        typeDescriptor = "fn";
-                                    } else {
-                                        typeDescriptor = resolveTypeName(param.type.value, false);
-                                        paramTy = llvmTypeFor(typeDescriptor);
-                                    }
-                                    llvm::AllocaInst* alloc = createEntryAlloca(param.name.value, paramTy);
-                                    builder->CreateStore(currentTarget->getArg(i + 1), alloc);
-                                    if (config.debug_symbols && currentSubprogram) {
-                                        llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                            currentSubprogram, param.name.value, i + 2, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                            getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(param.type.value), true);
-                                        diBuilder->insertDbgValueIntrinsic(currentTarget->getArg(i + 1), debugParam, diBuilder->createExpression(),
-                                                                           llvm::DILocation::get(builder->getContext(),
-                                                                                                 getLineNoFromPos(proofMethod.name_tok.pos), 0,
-                                                                                                 currentSubprogram),
-                                                                           builder->GetInsertBlock());
-                                    }
-                                    locals[param.name.value] = alloc;
-                                    varTypes[param.name.value] = typeDescriptor;
-                                    volatileVars[param.name.value] = param.isVolatile;
-                                }
-                                if (proofMethod.body) { emitStmt(proofMethod.body); }
-                                if (!builder->GetInsertBlock()->hasTerminator()) {
-                                    if (currentTarget->getReturnType()->isVoidTy()) {
-                                        builder->CreateRetVoid();
-                                    } else {
-                                        builder->CreateRet(llvm::Constant::getNullValue(currentTarget->getReturnType()));
-                                    }
-                                }
-                                currentThis = oldThis;
-                                currentClassName = oldClassName;
-                                currentFunction = oldFunction;
-                                exitScope();
-                                currentSubprogram = oldSubprogram;
-                                builder->SetCurrentDebugLocation(oldDebugLoc);
-                                if (!proofMethod.modifiers.empty()) {
-                                    llvm::FunctionType* fTy = fn->getFunctionType();
-                                    for (int i = (int)proofMethod.modifiers.size() - 1; i >= 0; --i) {
-                                        Token modTok = proofMethod.modifiers[i];
-                                        if (!modifiers.count(modTok.value)) {
-                                            cg_error(modTok.pos, "unknown modifier '" + modTok.value + "'", "QC-S112");
-                                            addTypeNotes(modTok.value, modTok.pos, UserTypeKind::Modifier);
-                                            continue;
-                                        }
-                                        ModifierInfo& modInfo = modifiers[modTok.value];
-                                        bool isOutermost = (i == 0);
-                                        std::string layerName = isOutermost ? methodName : ("_mod_" + std::to_string(i) + "_" + methodName);
-                                        auto linkage = isOutermost ? llvm::Function::WeakODRLinkage : llvm::Function::InternalLinkage;
-                                        std::string proceedName = "_proceed_" + std::to_string(i) + "_" + methodName;
-                                        llvm::Function* proceedFunc = synthesizeProceed(proceedName, currentTarget, modInfo.onReturn,
-                                                                                        *funcDefFromClassMethod(proofMethod, mapKey, "_"));
-                                        llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
-                                        if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
-                                        auto savedDefers = defersStack;
-                                        auto savedErrdefers = errdefersStack;
-                                        llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                                        llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
-                                        if (config.debug_symbols) {
-                                            setupDebugFunction(fn, proofMethod.name_tok.value, proofMethod.name_tok.pos);
-                                            setDebugLocation(proofMethod.name_tok.pos);
-                                        }
-                                        defersStack.clear();
-                                        errdefersStack.clear();
-                                        enterScope();
-                                        llvm::IRBuilderBase::InsertPointGuard guard(*builder);
-                                        auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
-                                        builder->SetInsertPoint(entryBB);
-                                        auto* prevFunction = currentFunction;
-                                        auto prevThis = currentThis;
-                                        currentFunction = layerFunc;
-                                        currentThis = layerFunc->getArg(0);
-                                        if (config.debug_symbols && currentSubprogram) {
-                                            llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                currentSubprogram, "this", 1, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                                getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"), true);
-                                            diBuilder->insertDbgValueIntrinsic(currentThis, debugParam, diBuilder->createExpression(),
-                                                                               llvm::DILocation::get(builder->getContext(),
-                                                                                                     getLineNoFromPos(proofMethod.name_tok.pos), 0,
-                                                                                                     currentSubprogram),
-                                                                               builder->GetInsertBlock());
-                                        }
-                                        varTypes["this"] = resolveTypeName(mapKey, false) + "*";
-                                        std::vector<llvm::Value*> forwardArgs;
-                                        forwardArgs.push_back(currentThis);
-                                        for (size_t pIdx = 0; pIdx < proofMethod.params.size(); pIdx++) {
-                                            auto& param = proofMethod.params[pIdx];
-                                            llvm::Value* argVal = layerFunc->getArg(pIdx + 1);
-                                            argVal->setName(param.name.value);
-                                            if (config.debug_symbols && currentSubprogram) {
-                                                llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                    currentSubprogram, param.name.value, pIdx + 2, getDebugFile(proofMethod.name_tok.pos.file_id),
-                                                    getLineNoFromPos(proofMethod.name_tok.pos), getDebugType(param.type.value), true);
-                                                diBuilder->insertDbgValueIntrinsic(argVal, debugParam, diBuilder->createExpression(),
-                                                                                   llvm::DILocation::get(builder->getContext(),
-                                                                                                         getLineNoFromPos(proofMethod.name_tok.pos),
-                                                                                                         0, currentSubprogram),
-                                                                                   builder->GetInsertBlock());
-                                            }
-                                            auto* alloca = createEntryAlloca(param.name.value, argVal->getType());
-                                            builder->CreateStore(argVal, alloca);
-                                            locals[param.name.value] = alloca;
-                                            varTypes[param.name.value] = param.signature.has_value() ? "fn"
-                                                                                                     : resolveTypeName(param.type.value, false);
-                                            forwardArgs.push_back(argVal);
-                                        }
-                                        functions["proceed"] = proceedFunc;
-                                        if (modInfo.onCall) {
-                                            emitStmt(modInfo.onCall);
-                                        } else {
-                                            if (fTy->getReturnType()->isVoidTy()) {
-                                                builder->CreateCall(proceedFunc, forwardArgs);
-                                                builder->CreateRetVoid();
-                                            } else {
-                                                llvm::Value* retVal = builder->CreateCall(proceedFunc, forwardArgs);
-                                                builder->CreateRet(retVal);
-                                            }
-                                        }
-                                        if (!builder->GetInsertBlock()->hasTerminator()) {
-                                            if (fTy->getReturnType()->isVoidTy()) {
-                                                builder->CreateRetVoid();
-                                            } else {
-                                                builder->CreateRet(llvm::ConstantAggregateZero::get(fTy->getReturnType()));
-                                            }
-                                        }
-                                        currentFunction = prevFunction;
-                                        currentThis = prevThis;
-                                        functions.erase("proceed");
-                                        currentSubprogram = oldSubprogram;
-                                        builder->SetCurrentDebugLocation(oldDebugLoc);
-                                        exitScope();
-                                        defersStack = savedDefers;
-                                        errdefersStack = savedErrdefers;
-                                        currentTarget = layerFunc;
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for (auto& proofMethod : proof.additionalProof) {
-                            std::string methodName = mapKey + "_" + proofMethod.name_tok.value;
-                            ClassMethodInfo concreteMethod = proofMethod;
-                            for (auto& param : concreteMethod.params) {
-                                if (param.type.value == "Self") { param.type.value = mapKey + "*"; }
-                            }
-                            for (auto& ret : concreteMethod.return_types) {
-                                if (ret.value == "Self") { ret.value = mapKey + "*"; }
-                            }
-                            FuncDefNode* funcNode = funcDefFromClassMethod(concreteMethod, mapKey, "_");
-                            functionDefs[methodName] = funcNode;
-                            if (!concreteMethod.generics.empty()) { continue; }
-                            emitFuncDef(*funcNode);
-                        }
-                    }
-                }
-                if (!blockPassed) {
-                    if (block.second.has_value()) {
-                        auto& defaultBlock = block.second.value();
-                        std::string targetModifier = (info.kind == UserTypeKind::Class) ? "class" : "else";
-                        for (auto& [modifierTok, defaultMethod] : defaultBlock.definitions) {
-                            if (modifierTok.value == targetModifier) {
-                                std::string methodName = defaultMethod.name_tok.value;
-                                bool alreadyProvided = alreadyDefd(methodName, defaultMethod.params);
-                                if (!alreadyProvided) {
-                                    for (auto& proofMethod : proof.additionalProof) {
-                                        if (proofMethod.name_tok.value == methodName) {
-                                            alreadyProvided = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (!alreadyProvided) {
-                                    ClassMethodInfo concreteMethod = defaultMethod;
-                                    for (auto& param : concreteMethod.params) {
-                                        if (param.type.value == "Self") { param.type.value = mapKey + "*"; }
-                                    }
-                                    for (auto& ret : concreteMethod.return_types) {
-                                        if (ret.value == "Self") { ret.value = mapKey + "*"; }
-                                    }
-                                    if (info.kind == UserTypeKind::Class) {
-                                        info.classMethods.push_back(concreteMethod);
-                                        size_t newIdx = info.classMethods.size() - 1;
-                                        if (!concreteMethod.generics.empty()) {
-                                            if (!concreteMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
-                                        } else {
-                                            std::string mangledName = mapKey + "_" + concreteMethod.name_tok.value;
-                                            std::vector<llvm::Type*> paramTypes;
-                                            paramTypes.push_back(llvm::PointerType::get(context, 0));
-                                            llvm::FunctionType* baseFuncTy = llvmFuncTypeFor(concreteMethod.return_types, concreteMethod.params);
-                                            for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
-                                            llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
-                                            llvm::Function* fn = module->getFunction(mangledName);
-                                            if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, mangledName, module); }
-                                            classMethods[mapKey][concreteMethod.name_tok.value].push_back(fn);
-                                            functionDefs[mangledName] = funcDefFromClassMethod(concreteMethod, mapKey, "_");
-                                            llvm::Function* currentTarget = fn;
-                                            if (!concreteMethod.modifiers.empty()) {
-                                                std::string implName = "_impl_" + methodName;
-                                                currentTarget = llvm::Function::Create(fn->getFunctionType(), llvm::Function::InternalLinkage,
-                                                                                       implName, module);
-                                            }
-                                            llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", currentTarget);
-                                            builder->SetInsertPoint(entry);
-                                            auto oldThis = currentThis;
-                                            auto oldClassName = currentClassName;
-                                            auto oldFunction = currentFunction;
-                                            llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                                            llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
-                                            if (config.debug_symbols) {
-                                                setupDebugFunction(fn, concreteMethod.name_tok.value, concreteMethod.name_tok.pos);
-                                                setDebugLocation(concreteMethod.name_tok.pos);
-                                            }
-                                            enterScope();
-                                            currentThis = currentTarget->getArg(0);
-                                            if (config.debug_symbols && currentSubprogram) {
-                                                llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                    currentSubprogram, "this", 1, getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                    getLineNoFromPos(concreteMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"),
-                                                    true);
-                                                diBuilder->insertDbgValueIntrinsic(
-                                                    currentThis, debugParam, diBuilder->createExpression(),
-                                                    llvm::DILocation::get(builder->getContext(), getLineNoFromPos(concreteMethod.name_tok.pos), 0,
-                                                                          currentSubprogram),
-                                                    builder->GetInsertBlock());
-                                            }
-                                            volatileVars["this"] = false;
-                                            varTypes["this"] = resolveTypeName(mapKey, false) + "*";
-                                            currentClassName = resolveTypeName(mapKey, false);
-                                            currentFunction = currentTarget;
-                                            for (size_t i = 0; i < concreteMethod.params.size(); i++) {
-                                                auto& param = concreteMethod.params[i];
-                                                llvm::Type* paramTy;
-                                                std::string typeDescriptor;
-                                                if (param.signature.has_value()) {
-                                                    paramTy = llvm::PointerType::get(context, 0);
-                                                    typeDescriptor = "fn";
-                                                } else {
-                                                    typeDescriptor = resolveTypeName(param.type.value, false);
-                                                    paramTy = llvmTypeFor(typeDescriptor);
-                                                }
-                                                llvm::AllocaInst* alloc = createEntryAlloca(param.name.value, paramTy);
-                                                builder->CreateStore(currentTarget->getArg(i + 1), alloc);
-                                                if (config.debug_symbols && currentSubprogram) {
-                                                    llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                        currentSubprogram, param.name.value, i + 2, getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                        getLineNoFromPos(concreteMethod.name_tok.pos), getDebugType(param.type.value), true);
-                                                    diBuilder->insertDbgValueIntrinsic(
-                                                        currentTarget->getArg(i + 1), debugParam, diBuilder->createExpression(),
-                                                        llvm::DILocation::get(builder->getContext(), getLineNoFromPos(concreteMethod.name_tok.pos), 0,
-                                                                              currentSubprogram),
-                                                        builder->GetInsertBlock());
-                                                }
-                                                locals[param.name.value] = alloc;
-                                                varTypes[param.name.value] = typeDescriptor;
-                                                volatileVars[param.name.value] = param.isVolatile;
-                                            }
-                                            if (concreteMethod.body) { emitStmt(concreteMethod.body); }
-                                            if (!builder->GetInsertBlock()->hasTerminator()) {
-                                                if (currentTarget->getReturnType()->isVoidTy()) {
-                                                    builder->CreateRetVoid();
-                                                } else {
-                                                    builder->CreateRet(llvm::Constant::getNullValue(currentTarget->getReturnType()));
-                                                }
-                                            }
-                                            currentThis = oldThis;
-                                            currentClassName = oldClassName;
-                                            currentFunction = oldFunction;
-                                            exitScope();
-                                            currentSubprogram = oldSubprogram;
-                                            builder->SetCurrentDebugLocation(oldDebugLoc);
-                                            if (!concreteMethod.modifiers.empty()) {
-                                                llvm::FunctionType* fTy = fn->getFunctionType();
-                                                for (int i = (int)concreteMethod.modifiers.size() - 1; i >= 0; --i) {
-                                                    Token modTok = concreteMethod.modifiers[i];
-                                                    if (!modifiers.count(modTok.value)) {
-                                                        cg_error(modTok.pos, "unknown modifier '" + modTok.value + "'", "QC-S112");
-                                                        addTypeNotes(modTok.value, modTok.pos, UserTypeKind::Modifier);
-                                                        continue;
-                                                    }
-                                                    ModifierInfo& modInfo = modifiers[modTok.value];
-                                                    bool isOutermost = (i == 0);
-                                                    std::string layerName = isOutermost ? methodName
-                                                                                        : ("_mod_" + std::to_string(i) + "_" + methodName);
-                                                    auto linkage = isOutermost ? llvm::Function::WeakODRLinkage : llvm::Function::InternalLinkage;
-                                                    std::string proceedName = "_proceed_" + std::to_string(i) + "_" + methodName;
-                                                    llvm::Function* proceedFunc = synthesizeProceed(
-                                                        proceedName, currentTarget, modInfo.onReturn,
-                                                        *funcDefFromClassMethod(concreteMethod, mapKey, "_"));
-                                                    llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
-                                                    if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
-                                                    auto savedDefers = defersStack;
-                                                    auto savedErrdefers = errdefersStack;
-                                                    llvm::DISubprogram* oldSubprogram = currentSubprogram;
-                                                    llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
-                                                    if (config.debug_symbols) {
-                                                        setupDebugFunction(fn, concreteMethod.name_tok.value, concreteMethod.name_tok.pos);
-                                                        setDebugLocation(concreteMethod.name_tok.pos);
-                                                    }
-                                                    defersStack.clear();
-                                                    errdefersStack.clear();
-                                                    enterScope();
-                                                    llvm::IRBuilderBase::InsertPointGuard guard(*builder);
-                                                    auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
-                                                    builder->SetInsertPoint(entryBB);
-                                                    auto* prevFunction = currentFunction;
-                                                    auto prevThis = currentThis;
-                                                    currentFunction = layerFunc;
-                                                    currentThis = layerFunc->getArg(0);
-                                                    if (config.debug_symbols && currentSubprogram) {
-                                                        llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                            currentSubprogram, "this", 1, getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                            getLineNoFromPos(concreteMethod.name_tok.pos),
-                                                            getDebugType(resolveTypeName(mapKey, false) + "*"), true);
-                                                        diBuilder->insertDbgValueIntrinsic(
-                                                            currentThis, debugParam, diBuilder->createExpression(),
-                                                            llvm::DILocation::get(builder->getContext(),
-                                                                                  getLineNoFromPos(concreteMethod.name_tok.pos), 0,
-                                                                                  currentSubprogram),
-                                                            builder->GetInsertBlock());
-                                                    }
-                                                    varTypes["this"] = resolveTypeName(mapKey, false) + "*";
-                                                    std::vector<llvm::Value*> forwardArgs;
-                                                    forwardArgs.push_back(currentThis);
-                                                    for (size_t pIdx = 0; pIdx < concreteMethod.params.size(); pIdx++) {
-                                                        auto& param = concreteMethod.params[pIdx];
-                                                        llvm::Value* argVal = layerFunc->getArg(pIdx + 1);
-                                                        argVal->setName(param.name.value);
-                                                        if (config.debug_symbols && currentSubprogram) {
-                                                            llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                                currentSubprogram, param.name.value, pIdx + 2,
-                                                                getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                                getLineNoFromPos(concreteMethod.name_tok.pos), getDebugType(param.type.value), true);
-                                                            diBuilder->insertDbgValueIntrinsic(
-                                                                argVal, debugParam, diBuilder->createExpression(),
-                                                                llvm::DILocation::get(builder->getContext(),
-                                                                                      getLineNoFromPos(concreteMethod.name_tok.pos), 0,
-                                                                                      currentSubprogram),
-                                                                builder->GetInsertBlock());
-                                                        }
-                                                        auto* alloca = createEntryAlloca(param.name.value, argVal->getType());
-                                                        builder->CreateStore(argVal, alloca);
-                                                        locals[param.name.value] = alloca;
-                                                        varTypes[param.name.value] = param.signature.has_value()
-                                                                                         ? "fn"
-                                                                                         : resolveTypeName(param.type.value, false);
-                                                        forwardArgs.push_back(argVal);
-                                                    }
-                                                    functions["proceed"] = proceedFunc;
-                                                    if (modInfo.onCall) {
-                                                        emitStmt(modInfo.onCall);
-                                                    } else {
-                                                        if (fTy->getReturnType()->isVoidTy()) {
-                                                            builder->CreateCall(proceedFunc, forwardArgs);
-                                                            builder->CreateRetVoid();
-                                                        } else {
-                                                            llvm::Value* retVal = builder->CreateCall(proceedFunc, forwardArgs);
-                                                            builder->CreateRet(retVal);
-                                                        }
-                                                    }
-                                                    if (!builder->GetInsertBlock()->hasTerminator()) {
-                                                        if (fTy->getReturnType()->isVoidTy()) {
-                                                            builder->CreateRetVoid();
-                                                        } else {
-                                                            builder->CreateRet(llvm::ConstantAggregateZero::get(fTy->getReturnType()));
-                                                        }
-                                                    }
-                                                    currentFunction = prevFunction;
-                                                    currentThis = prevThis;
-                                                    functions.erase("proceed");
-                                                    currentSubprogram = oldSubprogram;
-                                                    builder->SetCurrentDebugLocation(oldDebugLoc);
-                                                    exitScope();
-                                                    defersStack = savedDefers;
-                                                    errdefersStack = savedErrdefers;
-                                                    currentTarget = layerFunc;
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        std::string mangledName = mapKey + "_" + concreteMethod.name_tok.value;
-                                        FuncDefNode* funcNode = funcDefFromClassMethod(concreteMethod, mapKey, "_");
-                                        functionDefs[mangledName] = funcNode;
-                                        if (!concreteMethod.generics.empty()) { continue; }
-                                        emitFuncDef(*funcNode);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            namespaceStack = oldNamespaceStack;
-        }
+        namespaceStack = oldNamespaceStack;
+        return true;
     }
     std::pair<ConceptInfo, bool> genericiseOrFindConcept(const std::string& baseName) {
         const auto base = baseTypeName(baseName);
@@ -6337,37 +6010,30 @@ class LLVMCompiler {
         }
         return functionDefs.end();
     }
-    llvm::Value* toTruthiness(llvm::Value* v, const Position& pos) {
+    llvm::Value* toTruthiness(llvm::Value* v) {
         llvm::Type* ty = v->getType();
-
         if (ty->isIntegerTy(1)) { return v; }
-
         if (ty->isIntegerTy(2)) {
             llvm::Value* zero = builder->getIntN(2, 0);
             return builder->CreateICmpNE(v, zero, "qbool_truthy");
         }
-
         if (ty->isIntegerTy()) {
             llvm::Value* zero = llvm::ConstantInt::get(ty, 0);
             return builder->CreateICmpNE(v, zero, "int_truthy");
         }
-
         if (ty->isFloatingPointTy()) {
             llvm::Value* zero = llvm::ConstantFP::get(ty, 0.0);
             return builder->CreateFCmpONE(v, zero, "float_truthy");
         }
-
         if (ty->isPointerTy()) {
             llvm::Value* nullPtr = llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ty));
             return builder->CreateICmpNE(v, nullPtr, "ptr_truthy");
         }
         if (auto structTy = llvm::dyn_cast<llvm::StructType>(ty)) {
             std::string className = structTy->getName().str();
-
             auto evalMethod = findMethodInHierarchy(className, "_eval");
             if (evalMethod.first) {
                 std::vector<llvm::Value*> args;
-
                 llvm::AllocaInst* temp = createEntryAlloca("temp_eval", ty);
                 builder->CreateStore(v, temp);
                 args.push_back(temp);
@@ -6624,6 +6290,8 @@ class LLVMCompiler {
     llvm::Value* emitMatch(MatchNode* match_node);
     [[gnu::noinline]]
     void emitFits(FitsNode* fits);
+    [[gnu::noinline]]
+    void emitProves(ProvesNode* proves);
     void emitStmt(AnyNode node, llvm::Value** stmt_out = nullptr);
 };
 #endif

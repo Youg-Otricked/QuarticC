@@ -2,6 +2,7 @@
 #include "translate.h"
 #include "compiler.h"
 #include "lexer.h"
+#include "shared_globals.h"
 std::string clang_resource_dir() {
     static std::string dir;
     static bool loaded = false;
@@ -89,6 +90,12 @@ int Translator::translate_header() {
     std::vector<const char*> argv = {"-x", "c"};
     std::string rd = clang_resource_dir();
     if (!rd.empty()) { ctx->args.push_back("-resource-dir=" + rd); }
+    std::vector<std::string> owned_defs;
+    owned_defs.reserve(definitions.size());
+    for (const auto& [a, v] : definitions) {
+        owned_defs.push_back(v.empty() ? ("-D" + a) : ("-D" + a + "=" + v));
+        argv.push_back(owned_defs.back().c_str());
+    }
     for (const std::string& a : ctx->args) argv.push_back(a.c_str());
     for (const std::string& a : ctx->args) argv.push_back(a.c_str());
     CXTranslationUnit tu = nullptr;

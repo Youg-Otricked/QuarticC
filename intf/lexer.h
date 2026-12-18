@@ -11,7 +11,7 @@ bool isCharInSet(char c, const std::string& charSet);
 inline bool is_keyword(const std::string& id) {
     return (
         /* primitives */ id == "int" || id == "float" || id == "double" || id == "bool" || id == "qbool" || id == "char" || id == "ai64u_t" ||
-        id == "ai64_t" || id == "i32u_t" || id == "i16u_t" ||
+        id == "ai64_t" || id == "i32u_t" || id == "i16u_t" || id == "unit" ||
         /* storage modifiers */ id == "long" || id == "short" || id == "const" || id == "atomic" ||
         /* switch */ id == "case" || id == "switch" || id == "default" || id == "match" ||
         /* if else */ id == "if" || id == "else" ||

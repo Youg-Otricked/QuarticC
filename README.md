@@ -138,10 +138,10 @@ Major
 └─ 1.0
 
 Moderate
-└─ Deprecations
+└─ The road to Zig Translate & CoRoutines
 
 Minor
-└─ Returning Stmts
+└─ Concept Returns 
 
 Patch
 └─ N/A
