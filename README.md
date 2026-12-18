@@ -381,7 +381,7 @@ namespace Not_Embezzeling { // Intentionally formatted as a non-inclusion namesp
 
 ## Ideals
 
-QuarticC follows four core rules:
+QuarticC follows five core rules:
 
 - Forced Cleanliness: QuarticC is designed to reward readable code. Language features should make the obvious solution the clean solution. Clean is not defined as 'Convenient for language', it means what it should be. Clean is not a "pythonic" equivalent; it is self-explanatory.
 - Your Memory, Your Problem: QuarticC does not prevent dangerous code. It expects the programmer to understand the consequences. If you want, you can write a segfault handler with a segfault in it. QuarticC is strongly typed, but union types are designed to be ergonomic rather than restrictive. Unlike Rust or TypeScript, QuarticC does not force exhaustive narrowing before every union operation. I will give you a loaded shotgun. If you blow your leg off, don't blame the gunsmith.
