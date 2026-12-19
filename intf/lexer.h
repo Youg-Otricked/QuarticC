@@ -11,7 +11,7 @@ bool isCharInSet(char c, const std::string& charSet);
 inline bool is_keyword(const std::string& id) {
     return (
         /* primitives */ id == "int" || id == "float" || id == "double" || id == "bool" || id == "qbool" || id == "char" || id == "ai64u_t" ||
-        id == "ai64_t" || id == "i32u_t" || id == "i16u_t" ||
+        id == "ai64_t" || id == "i32u_t" || id == "i16u_t" || id == "unit" || id == "ai128_t" || id == "ai128u_t" || 
         /* storage modifiers */ id == "long" || id == "short" || id == "const" || id == "atomic" ||
         /* switch */ id == "case" || id == "switch" || id == "default" || id == "match" ||
         /* if else */ id == "if" || id == "else" ||
@@ -41,7 +41,7 @@ inline bool is_keyword(const std::string& id) {
         /* raw unions */ id == "union" ||
         /* goto */ id == "goto" || id == "jmp" ||
         /* patterns */ id == "pattern" || id == "fits" ||
-        /* panic */ id == "panic" ||
+        /* panic */ id == "panic" || id == "typeof" ||
         /* stmt values */ id == "returning");
 }
 class Lexer {

@@ -5,7 +5,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-const static char* quarticc_version = "\"x1.5.6\"";
+const static char* quarticc_version = "\"x1.5.7\"";
 extern "C" const char _binary_runtime_ll_start[];
 extern "C" const size_t _binary_runtime_ll_size;
 namespace run {
@@ -144,6 +144,7 @@ struct RunConfig {
     bool debug_symbols = false;
     bool link_objects = true;
     StdlibType stdlib_type;
+    bool no_preproccess = false;
 };
 Mer run(std::string file, std::string text, RunConfig config);
 } // namespace run

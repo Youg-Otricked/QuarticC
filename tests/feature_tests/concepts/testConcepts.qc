@@ -46,6 +46,6 @@ Z proves Serializable with_proof {
 };
 int main() {
     Z thing = Z{123};
-    IO::qout("%s", thing.serialize(thing));
+    IO::qout("%s", thing.serialize());
     return 0;
 }

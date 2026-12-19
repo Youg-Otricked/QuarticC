@@ -84,7 +84,6 @@ static bool isOperatorTok(TokenType t) {
     case TokenType::PIPE:
     case TokenType::QUESTION:
     case TokenType::AS:
-    case TokenType::TYPEOF:
     case TokenType::BIG_ARROW:
     case TokenType::AMPERSAND:
     case TokenType::PLUS:
@@ -108,7 +107,6 @@ static bool isUnaryOpTok(TokenType t) {
     case TokenType::BITWISE_NOT:
     case TokenType::QNOT:
     case TokenType::AS:
-    case TokenType::TYPEOF:
     case TokenType::MINUS:
     case TokenType::INCREMENT:
     case TokenType::DECREMENT:

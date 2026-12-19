@@ -1,0 +1,168 @@
+Dirs:
+ranges/ C++ Ranges
+simd/ SIMD
+vec.hqc
+ops.hqc
+detect.hqc
+cli/ Cli arg parser
+parser.hqc, flag.hqc, command.hqc, help.hqc
+network/ Sockets, networking protocols, address types, HTTP-related primitives
+tls.hqc, addr.hqc (IPv4, IPv6, SocketAddr), tcp.hqc, udp.hqc, dns.hqc, url.hqc, endian.hqc (bswap, to_be, to_le), http.hqc 
+concurrency/ Threads, tasks, futures, async execution, thread pools
+thread.hqc, pool.hqc, task.hqc, future.hqc, channel.hqc
+concurrency/models/
+concept.hqc
+event_loop.hqc Event Loop
+io.hqc Zig style IO based
+actor.hqc Actor Model
+csp.hqc CSP
+cps.hqc CPS
+coro-types.hqc Types for corutine ease of use
+functional.hqc Functional style
+ipc.hqc IPC Style (Like erlang)
+concurrency/sync Mutexes, semaphores, condition variables, atomics, locks
+atomic.hqc, mutex.hqc, rwlock.hqc, condvar.hqc, semaphore.hqc, once.hqc, barrier.hqc
+seqlock.hqc
+rcu.hqc
+crypto/	Hashing, cryptographic primitives, random generators, checksums
+concept.hqc, hash.hqc (SHA-256, SHA-512, Blake3), hmac.hqc, chacha20.hqc, aes.hqc, checksum.hqc (xxHash, FNV)
+crypto/random/	Random distributions, engines, entropy sources
+entropy.hqc (getrandom / BCryptGenRandom), csprng.hqc, prng.hqc (Xoroshiro256, PCG), dist.hqc (uniform, normal)
+encoding/ UTF-8/16/32, Base64, hex, codecs, conversion
+utf8.hqc, utf16.hqc, utf32.hqc, base64.hqc, hex.hqc, percent.hqc
+qc/ Compiler (Once self hosted)
+token.hqc 
+ast/ AST Nodes, Parser
+lexer/ Lexer
+compiler/ Compiler Interop
+text/ Text manipulation, formatting helpers, string algorithms
+algo.hqc (KMP/Boyer-Moore search, split, trim), unicode.hqc (case folding, normalization, graphemes), builder.hqc
+text/regex Regex
+regex.hqc
+ast.hqc
+nfa.hqc
+utilities/ Utilities that dont fit elsewhere, Or for specific skillsets
+compiler/
+intern.hqc Intern string comparison.
+testing/ Testing helpers
+assert_eq, assert_err, bench, test runner hooks
+compression/ Compression/decompression, archive support
+crc32.hqc, adler32.hqc, deflate.hqc, gzip.hqc, lz4.hqc, tar.hqc, zip.hqc
+diagnostics/ Debug utilities, tracing, diagnostic helpers
+sanitizer.hqc, source_loc.hqc, stacktrace.hqc, debug.hqc (trap, debugtrap, dbg()), profiler.hqc
+locale/	Locale handling, localization, regional formatting
+locale.hqc, number_fmt.hqc, date_fmt.hqc
+logging/ Logging interfaces, log levels, sinks
+concept.hqc, logger.hqc, level.hqc, sink.hqc (console, file, multi-sink)
+serialization/ JSON, binary serialization, serialization utilities
+json.hqc, binary.hqc, toml.hqc, concept.hqc
+security/ Security-oriented wrappers, credential-related primitives
+zeroize.hqc (volatile memory wiping), const_time.hqc (constant-time equality/select), secret.hqc (non-printable wrapper)
+units/ Dimensional analysis, unit types, conversion
+ si.hqc, time.hqc, data.hqc (KiB/MiB/GB), angle.hqc
+io/ Advanced IO
+ concept.hqc Reader, Writer, Seeker, Closer, BufRead
+ buffered.hqc BufReader<R>, BufWriter<W>
+cursor.hqc In-memory Cursor<Span<u8>> (turns byte slices/vectors into streams)
+util.hqc copy(reader, writer), read_all(), discard(), chain(), tee()
+platform/ Platform specific internals (POSIX/Windows: libc Linux: Syscalls)
+va_list.hqc, etc for platforms.
+- linux/
+- posix/
+- windows/
+sys/ Cross platform OS wrappers, va_list.hqc
+dl.hqc, fs.hqc, mem.hqc, process.hqc, thread.hqc, net.hqc, time.hqc, env.hqc, signal.hqc, tty.hqc
+os/ User-Facing env, process, etc TTY & ANSI helpers & Time wrappers
+env.hqc, args.hqc, process.hqc, signal.hqc, terminal.hqc (TTY + ANSI), info.hqc, dl.hqc (Dynamic Librarys)
+libc/ LibC Fully written in C^4
+All of libc
+reflection/ Reflection features, basically nicer wrappers against ugly compiler features. Add compiler reflection and type info stuff
+type-info.hqc
+fields.hqc
+attributes.hqc
+name.hqc
+Expansions:
+math/
+complex.hqc, interp.hqc
+math/numeric/ advanced numeric utilities, and bigints
+fixed.hqc bigint.hqc, bigrat.hqc, decimal.hqc, checked.hqc, primes.hqc
+math/geometry/ Points, vectors, matrices, shapes
+spatial.hqc, vec2.hqc, vec3.hqc, vec4.hqc, mat3.hqc, mat4.hqc, quat.hqc, shapes.hqc
+math/linalg/ Linear Algebra
+matrix.hqc, decomp.hqc, solver.hqc
+math/calc/ Calculus
+diff.hqc
+integrate.hqc
+roots.hqc
+collections/
+dequeue.hqc
+gap_buffer.hqc
+single-list.hqc
+intrusive.hqc Intrusive data structures, directly embedded.
+slotmap.hqc
+rope.hqc A Rope with undos and everything.
+ordered.hqc Ordered Set/Map
+multimap.hqc MultiMap
+eq-proof.hqc Eq proofs for common types 
+hash-proof.hqc Hash Proofs for common types.
+heap.hqc Heaps (Binary, Dary, IndexedPriorityQueue)
+tree/
+concept.hqc
+binary.hqc
+red-black.hqc
+b.hqc
+bplus.hqc.
+/
+slotmap.hqc
+sparse_set.hqc
+trie.hqc
+bitset.hqc
+bloom.hqc
+graph.hqc
+disjoint_set.hqc
+cache.hqc
+concept.hqc Shared concepts
+Types: 
+variant.hqc Fancier tagged union
+nonnull.hqc A non-null pointer
+bitflags.hqc Enum -> Bitflags
+Root:
+chrono.hqc Clock stuff
+fmt.hqc String formatting
+iter-concepts.hqc Concepts for iterators.
+core-concepts major expansion.
+memory/
+mmap.hqc
+ops.hqc
+layout.hqc
+memory/allocators/ Allocators
+concept.hqc
+system.hqc
+arena.hqc
+pool.hqc
+slab.hqc
+stack.hqc Stack
+debug.hqc Debug
+fast.hqc Smp
+
+Current:
+std
+├── collections
+│   ├── array.hqc
+│   ├── list.hqc
+│   ├── span.hqc
+│   ├── unordered.hqc
+│   └── vector.hqc
+├── core-concepts.hqc
+├── errors.hqc
+├── filesystem.hqc
+├── io.hqc
+├── math
+│   └── base.hqc
+├── memory
+│   └── owned.hqc
+├── stdlib.qc
+├── string.hqc
+├── todo.txt
+└── types
+    └── optional.hqc

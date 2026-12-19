@@ -9,6 +9,8 @@ inline MainType main_type = MainType::NA;
 
 class Parser {
   public:
+    size_t current_typeof_counter = 0;
+    std::unordered_map<std::string, AnyNode> typeofNodes;
     [[gnu::noinline]]
     void parseGenerics(std::vector<GenericType>& genericsM, ParseResult& res);
     [[gnu::noinline]]
@@ -34,12 +36,13 @@ class Parser {
     Parser(std::vector<Token> tokens, std::unordered_map<std::string, UserTypeInfo> user_types = {});
     std::string qualify_name(const std::string& name);
     bool is_primint_type(const Token& name) {
-        return std::unordered_set<std::string>({"int", "byte", "nibble", "addr_t", "short int", "long int", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
+        return std::unordered_set<std::string>(
+                   {"int", "byte", "nibble", "addr_t", "short int", "long int", "ai64u_t", "ai64_t", "i32u_t", "i16u_t", "ai128u_t", "ai128_t"})
             .contains(name.value);
     }
     bool is_primitive_type(std::string& name) {
-        return std::unordered_set<std::string>(
-                   {"void", "int", "double", "float", "byte", "nibble", "addr_t", "char", "bool", "qbool", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
+        return std::unordered_set<std::string>({"void", "int", "double", "float", "byte", "nibble", "addr_t", "char", "bool", "qbool", "ai64u_t",
+                                                "ai128_t", "ai128u_t", "ai64_t", "i32u_t", "i16u_t", "unit"})
                    .contains(name) ||
                (name.starts_with("(") && name.ends_with(")"));
     }
@@ -169,6 +172,7 @@ class Parser {
     }
     Token unadvance();
     Token advance();
+    void parse_user_type(ParseResult& res);
     Prs factor();
     Prs term();
     Prs comparison();
@@ -192,7 +196,7 @@ class Parser {
     Prs statement();
     Prs loop_stmt();
     Prs dowhile_stmt();
-    Prs foreach_stmt(); 
+    Prs foreach_stmt();
     Prs while_stmt();
     Prs for_stmt();
     Prs array_literal();
@@ -263,6 +267,15 @@ class Parser {
                 throw InvalidSyntaxError("QC-T060: missing closing paren on tuple type.", this->current_tok.pos);
             this->advance();
             return type + ")";
+        }
+        if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "typeof") {
+            this->advance();
+            ParseResult res;
+            AnyNode node = res.reg(this->atom());
+            if (res.error) throw res.error;
+            type = "@typeof_" + std::to_string(current_typeof_counter++);
+            typeofNodes[type] = node;
+            return type;
         }
         if (this->current_tok.value == "const" || this->current_tok.value == "volatile" || this->current_tok.value == "atomic") {
             type += this->current_tok.value + " ";
@@ -427,6 +440,15 @@ class Parser {
                 constraint += rhs;
             }
             type += constraint;
+            return type;
+        }
+        if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "typeof") {
+            this->advance();
+            ParseResult res;
+            AnyNode node = res.reg(this->atom());
+            if (res.error) throw res.error;
+            type = "@typeof_" + std::to_string(current_typeof_counter++);
+            typeofNodes[type] = node;
             return type;
         }
         if (this->current_tok.type == TokenType::LPAREN) {

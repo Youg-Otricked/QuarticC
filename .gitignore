@@ -1,3 +1,4 @@
+*/.zig-cache
 qc/
 logs/
 *.deb
@@ -29,7 +30,6 @@ review/*
 core.*
 .*.dot
 *.dot
-todo.txt
 /std_outs/
 .cmake
 logs/*
@@ -45,5 +45,3 @@ runtime_embed.cpp
 *.so
 *.dylib
 /llvm-inc/
-/zig/*
-/zig/

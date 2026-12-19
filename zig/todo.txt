@@ -1,0 +1,12 @@
+Top lines before #include<zig> in main todo.txt
+Advanced struct includes (by that i mean bit sets, unions, classes, opaque-with-decls-and-exports, basically everything in advanced.zig)
+More tests.
+Labels, Label blocks, etc
+Hell.
+Import.
+Evilness.
+Null, null inference
+comptime(not gonna be till after the next feature break)
+while, for, slice, error value, enum literals, array mult, array cat, array init dot, 
+struct init dot, labels, test, asm, array init, switch, assign destructure, 
+add bitsets to compiler, bitsets, unions, classes(method structs), opaque-with-decls-and-exports, null, null inference, union(enum).
