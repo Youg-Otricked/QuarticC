@@ -1739,7 +1739,7 @@ fn get_builtin_type(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]c
         },
         .alignCast => return try inferExprType(t, args[0], expected) orelse expected orelse "",
         .as => return translate_type(t, args[0]),
-        .bitCast => return inferExprType(t, args[0]),
+        .bitCast => return try inferExprType(t, args[0], expected) orelse expected orelse "",
         .addrSpaceCast => return t.fail(node, "@addrSpaceCast: unsupported", .{}),
         .sizeOf => return "addr_t",
         .bitSizeOf => return "addr_t",

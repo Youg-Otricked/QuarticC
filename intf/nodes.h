@@ -39,8 +39,6 @@ class QBoolNode;
 class QIfNode;
 class MatchNode;
 class QSwitchNode;
-class ArrayAssignNode;
-class FieldAssignNode;
 class MapLiteralNode;
 class RefVarDeclNode;
 class NullptrNode;
@@ -57,7 +55,7 @@ using AnyNode = std::variant<std::monostate, NumberNode, StringNode, CharNode, B
                              UnaryOpNode*, VarAccessNode*, VarAssignNode*, AssignExprNode*, IfNode*, QIfNode*, StatementsNode*, SwitchNode*,
                              QSwitchNode*, BreakNode*, UnreachableNode*, WhileNode*, ForNode*, ContinueNode*, CallNode*, FuncDefNode*, ReturnNode*,
                              CatchNode*, TryNode*, MultiReturnNode*, MultiVarDeclNode*, ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*,
-                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, ArrayAssignNode*, FieldAssignNode*, MapLiteralNode*, NamespaceNode*,
+                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, MapLiteralNode*, NamespaceNode*,
                              TypeValueNode, DeferNode*, ModifierNode*, MatchNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
 struct GenericType {
     std::string name;
@@ -381,6 +379,7 @@ struct Aer {
     StatementsNode* statements;
     Error* error;
     std::unordered_map<std::string, UserTypeInfo> user_types;
+    std::unordered_map<std::string, AnyNode> typeofTypes;
 };
 struct Diagnostic {
     Error* error = nullptr;
@@ -817,24 +816,6 @@ class ForeachNode {
     AnyNode default_value;
     std::string print() { return "foreach (" + elem_type.value + " " + elem_name.value + " in ...)"; }
 };
-class FieldAssignNode {
-  public:
-    AnyNode base;
-    Token field_name;
-    AnyNode value;
-    Position getPos() { return field_name.pos; }
-    FieldAssignNode(AnyNode b, Token f, AnyNode v) : base(b), field_name(f), value(v) {}
-    std::string print() const { return printAny(base) + "." + field_name.value + " = " + printAny(value); }
-};
-class ArrayAssignNode {
-  public:
-    AnyNode array_access;
-    AnyNode value;
-    Position getPos() { return get_pos(array_access); }
-    ArrayAssignNode(AnyNode access, AnyNode val) : array_access(access), value(val) {}
-
-    std::string print() const { return "array_assign"; }
-};
 class NamespaceNode {
   public:
     std::string name;
@@ -849,7 +830,7 @@ using Prs = std::variant<std::monostate, ParseResult, NumberNode, StringNode, Ch
                          VarAssignNode*, AssignExprNode*, StatementsNode*, IfNode*, BreakNode*, UnreachableNode*, SwitchNode*, MatchNode*, WhileNode*,
                          ForNode*, ContinueNode*, CallNode*, FuncDefNode*, CatchNode*, TryNode*, ReturnNode*, MultiReturnNode*, MultiVarDeclNode*,
                          ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*, QBoolNode, QIfNode*,
-                         QSwitchNode*, ArrayAssignNode*, FieldAssignNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*, NullptrNode,
+                         QSwitchNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*, NullptrNode,
                          TypeValueNode, DeferNode*, ModifierNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
 class ParseResult {
   public:

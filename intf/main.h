@@ -144,6 +144,7 @@ struct RunConfig {
     bool debug_symbols = false;
     bool link_objects = true;
     StdlibType stdlib_type;
+    bool no_preproccess = false;
 };
 Mer run(std::string file, std::string text, RunConfig config);
 } // namespace run

@@ -1,14 +1,12 @@
-define macros for clang parser
+finish fmt
 unamed unions
-raw identifiers
 include-zig:
-bitCast, alignOf, offsetOf, bitOffsetOf, fieldParentPtr, typeName, FieldType, tagName, field, call
 typeinfo????
 bitfields
 #include<zig>
 comptime in include zig.
 coroutines:
-typeof in generic params, Type { expr } in concepts e.g.
+Type { expr } in concepts e.g.
 int { 1 + 1 }
 And type must ==.
 co_await

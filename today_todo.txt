@@ -1,6 +1,3 @@
-Concept & Generic powerup:
-typeof as a type (needs update to parser & compiler. Treat typeof as a type, give it special compiler features and everything. hell. or maybe comptime_typeof() as a specail thing)
-Type { expr } == ReturnType requirements inside concepts (e.g., int { 1 + 1 } == int)
 Translation:
 Unnamed / anonymous unions
 C Translation:

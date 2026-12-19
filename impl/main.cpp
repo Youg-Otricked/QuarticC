@@ -697,6 +697,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
             std::vector<std::string> sorted_files;
             std::unordered_map<std::string, std::unordered_map<std::string, ConceptProvee>> db_proof;
             std::unordered_set<std::string> sort_visited;
+            std::unordered_map<std::string, std::unordered_map<std::string, AnyNode>> db_typeof_types;
             std::function<void(const std::string&)> sort_visit = [&](const std::string& p) {
                 if (sort_visited.count(p)) return;
                 for (auto const& [dep_p, ns_list] : file_included_namespaces[p]) { sort_visit(dep_p); }
@@ -721,6 +722,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 std::unordered_map<std::string, llvm::FunctionType*> visLamb;
                 std::map<std::string, llvm::Function*> visSpec;
                 std::unordered_map<std::string, ConceptProvee> visProofCache;
+                std::unordered_map<std::string, AnyNode> visTypeofTypes;
                 auto& directMap = file_included_namespaces[filepath];
                 for (auto const& dep_p : reach[filepath]) {
                     if (!db_sigs.count(dep_p)) continue;
@@ -758,7 +760,11 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                                 }
                         if (ok) visSpec[k] = v;
                     }
+                    for (auto const& [k, v] : db_typeof_types.at(dep_p)) {
+                        if (want(k)) visTypeofTypes[k] = v;
+                    }
                 }
+                visTypeofTypes.merge(file_asts[filepath].typeofTypes);
                 isHeader = std::filesystem::path(filepath).extension() == ".hqc";
                 if (config.progress) {
                     std::cout << "[COMPILING] " << filepath << '\n';
@@ -766,7 +772,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 }
                 auto types = file_asts[filepath].user_types;
                 for (const auto& dep : reach[filepath]) types.insert(type_registry[dep].begin(), type_registry[dep].end());
-                LLVMCompiler comp(types, master_module, context, diBuilder, compileUnit, filepath == file);
+                LLVMCompiler comp(types, master_module, context, diBuilder, compileUnit, filepath == file, visTypeofTypes);
                 comp.config = config;
                 std::vector<CTError> errs = comp.compile(file_asts[filepath].statements, visSigs, visFDefs, visTypeStr, visLen, visVars, visLamb,
                                                          visSpec, visGlobals, visProofCache);
@@ -789,6 +795,7 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
                 db_lambdas[filepath] = comp.lambdaTypes;
                 db_specialized[filepath] = comp.specializedFunctions;
                 db_globals[filepath] = comp.globals;
+                db_typeof_types[filepath] = file_asts[filepath].typeofTypes;
             }
             for (Diagnostic& diagnostic : diagnostics) {
                 if (diagnostic.level != "Warning") { return Mer{ast, resp, "Program exited with code: 1", diagnostics}; }

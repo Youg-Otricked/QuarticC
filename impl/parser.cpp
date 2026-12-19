@@ -64,8 +64,8 @@ void Parser::parseGenerics(std::vector<GenericType>& genericsM, ParseResult& res
             GenericType curr;
             if (this->current_tok.type != TokenType::IDENTIFIER) {
                 if (this->current_tok.type == TokenType::KEYWORD &&
-                    std::unordered_set<std::string>(
-                        {"int", "double", "float", "byte", "nibble", "addr_t", "char", "bool", "qbool", "ai64u_t", "ai64_t", "i32u_t", "i16u_t"})
+                    std::unordered_set<std::string>({"int", "double", "float", "byte", "nibble", "addr_t", "char", "bool", "qbool", "ai64u_t",
+                                                     "ai64_t", "i32u_t", "i16u_t", "ai128_t", "ai128u_t"})
                         .contains(this->current_tok.value)) {
                     curr.isNonType = true;
                     curr.nonTypeKind = this->current_tok.value;
@@ -1526,7 +1526,8 @@ Prs Parser::for_stmt() {
              this->current_tok.value == "double" || this->current_tok.value == "bool" || this->current_tok.value == "qbool" ||
              this->current_tok.value == "char" || this->current_tok.value == "addr_t" || this->current_tok.value == "byte" ||
              this->current_tok.value == "nibble" || this->current_tok.value == "atomic" || this->current_tok.value == "ai64u_t" ||
-             this->current_tok.value == "ai64_t" || this->current_tok.value == "i32u_t" || this->current_tok.value == "i16u_t")) {
+             this->current_tok.value == "ai128_t" || this->current_tok.value == "ai128u_t" || this->current_tok.value == "ai64_t" ||
+             this->current_tok.value == "i32u_t" || this->current_tok.value == "i16u_t")) {
 
             bool is_const = false;
             Token tok = current_tok;
@@ -1724,12 +1725,6 @@ Prs Parser::atom() {
         this->advance();
     }
     Token tok = this->current_tok;
-    if (tok.type == TokenType::TYPEOF) {
-        this->advance();
-        AnyNode n = res.reg(this->text_unops());
-        if (res.error) return res.to_prs();
-        return res.success(new UnaryOpNode(tok, n));
-    }
     if (tok.type == TokenType::KEYWORD && tok.value == "try") { return this->try_stmt(); }
     if (tok.type == TokenType::LBRACE) {
         ParseResult res2;
@@ -1803,7 +1798,7 @@ Prs Parser::atom() {
     if (tok.type == TokenType::INT || tok.type == TokenType::FLOAT || tok.type == TokenType::DOUBLE || tok.type == TokenType::ADDR_T ||
         tok.type == TokenType::BYTE || tok.type == TokenType::LONG_INT || tok.type == TokenType::SHORT_INT || tok.type == TokenType::LONG_DOUBLE ||
         tok.type == TokenType::NIBBLE || tok.type == TokenType::I32U_T || tok.type == TokenType::I16U_T || tok.type == TokenType::AI64U_T ||
-        tok.type == TokenType::AI64_T) {
+        tok.type == TokenType::AI128U_T || tok.type == TokenType::AI128_T || tok.type == TokenType::AI64_T) {
         this->advance();
         return res.success(NumberNode(tok));
     } else if (tok.type == TokenType::STRING) {
@@ -1877,7 +1872,7 @@ Prs Parser::atom() {
                                                          TokenType::ADDR_T,    TokenType::BOOL,        TokenType::QBOOL,      TokenType::LONG_INT,
                                                          TokenType::SHORT_INT, TokenType::LONG_DOUBLE, TokenType::LESS,       TokenType::MORE,
                                                          TokenType::BYTE,      TokenType::NIBBLE,      TokenType::AI64U_T,    TokenType::AI64_T,
-                                                         TokenType::I32U_T,    TokenType::I16U_T})
+                                                         TokenType::I32U_T,    TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                               .contains(this->current_tok.type))) {
                         this->index = oldId;
                         name = oldName;
@@ -1964,7 +1959,7 @@ Prs Parser::atom() {
                                                      TokenType::ADDR_T,    TokenType::BOOL,        TokenType::QBOOL,      TokenType::LONG_INT,
                                                      TokenType::SHORT_INT, TokenType::LONG_DOUBLE, TokenType::LESS,       TokenType::MORE,
                                                      TokenType::BYTE,      TokenType::NIBBLE,      TokenType::AI64U_T,    TokenType::AI64_T,
-                                                     TokenType::I32U_T,    TokenType::I16U_T})
+                                                     TokenType::I32U_T,    TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                           .contains(this->current_tok.type))) {
                     this->index = oldId;
                     name = oldName;
@@ -2138,7 +2133,7 @@ Prs Parser::atom() {
                                                              TokenType::ADDR_T,    TokenType::BOOL,        TokenType::QBOOL,      TokenType::LONG_INT,
                                                              TokenType::SHORT_INT, TokenType::LONG_DOUBLE, TokenType::LESS,       TokenType::MORE,
                                                              TokenType::BYTE,      TokenType::NIBBLE,      TokenType::AI64U_T,    TokenType::AI64_T,
-                                                             TokenType::I32U_T,    TokenType::I16U_T})
+                                                             TokenType::I32U_T,    TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                                   .contains(this->current_tok.type))) {
                             this->index = oldId;
                             property_name.value = oldName;
@@ -2255,7 +2250,7 @@ Prs Parser::atom() {
                                                              TokenType::ADDR_T,    TokenType::BOOL,        TokenType::QBOOL,      TokenType::LONG_INT,
                                                              TokenType::SHORT_INT, TokenType::LONG_DOUBLE, TokenType::LESS,       TokenType::MORE,
                                                              TokenType::BYTE,      TokenType::NIBBLE,      TokenType::AI64U_T,    TokenType::AI64_T,
-                                                             TokenType::I32U_T,    TokenType::I16U_T})
+                                                             TokenType::I32U_T,    TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                                   .contains(this->current_tok.type))) {
                             this->index = oldId;
                             property_name.value = oldName;
@@ -2415,7 +2410,7 @@ Prs Parser::atom() {
                                        TokenType::DOUBLE, TokenType::FLOAT,    TokenType::CHAR,       TokenType::ADDR_T,      TokenType::BOOL,
                                        TokenType::QBOOL,  TokenType::LONG_INT, TokenType::SHORT_INT,  TokenType::LONG_DOUBLE, TokenType::LESS,
                                        TokenType::MORE,   TokenType::BYTE,     TokenType::NIBBLE,     TokenType::AI64U_T,     TokenType::AI64_T,
-                                       TokenType::I32U_T, TokenType::I16U_T})
+                                       TokenType::I32U_T, TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                                       .contains(this->current_tok.type))) {
                                 this->index = oldId;
                                 property_name.value = oldName;
@@ -2541,7 +2536,7 @@ Prs Parser::atom() {
                                        TokenType::DOUBLE, TokenType::FLOAT,    TokenType::CHAR,       TokenType::ADDR_T,      TokenType::BOOL,
                                        TokenType::QBOOL,  TokenType::LONG_INT, TokenType::SHORT_INT,  TokenType::LONG_DOUBLE, TokenType::LESS,
                                        TokenType::MORE,   TokenType::BYTE,     TokenType::NIBBLE,     TokenType::AI64U_T,     TokenType::AI64_T,
-                                       TokenType::I32U_T, TokenType::I16U_T})
+                                       TokenType::I32U_T, TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                                       .contains(this->current_tok.type))) {
                                 this->index = oldId;
                                 property_name.value = oldName;
@@ -2790,7 +2785,7 @@ Prs Parser::atom() {
                                                              TokenType::ADDR_T,    TokenType::BOOL,        TokenType::QBOOL,      TokenType::LONG_INT,
                                                              TokenType::SHORT_INT, TokenType::LONG_DOUBLE, TokenType::LESS,       TokenType::MORE,
                                                              TokenType::BYTE,      TokenType::NIBBLE,      TokenType::AI64U_T,    TokenType::AI64_T,
-                                                             TokenType::I32U_T,    TokenType::I16U_T})
+                                                             TokenType::I32U_T,    TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
                                   .contains(this->current_tok.type))) {
                             this->index = oldId;
                             property_name.value = oldName;
@@ -3078,11 +3073,11 @@ Prs Parser::text_unops() {
     if (this->current_tok.type == TokenType::SIZEOF) {
         Token tok = this->current_tok;
         this->advance();
-        AnyNode factor_node = res.reg(this->ternary());
+        AnyNode factor_node = res.reg(this->assignment_expr());
         if (res.error) return res.to_prs();
         return res.success(new UnaryOpNode(tok, factor_node));
     }
-    AnyNode n = res.reg(this->ternary());
+    AnyNode n = res.reg(this->assignment_expr());
     if (res.error) return res.to_prs();
     return res.success(n);
 }
@@ -3210,11 +3205,8 @@ Prs Parser::return_stmt() {
 }
 Prs Parser::assignment_expr() {
     ParseResult res;
-
-    AnyNode left = res.reg(this->text_unops());
-
+    AnyNode left = res.reg(this->ternary());
     if (res.error) return res.to_prs();
-
     if (this->current_tok.type == TokenType::EQ || this->current_tok.type == TokenType::PLUS_EQ || this->current_tok.type == TokenType::MINUS_EQ ||
         this->current_tok.type == TokenType::MUL_EQ || this->current_tok.type == TokenType::DIV_EQ || this->current_tok.type == TokenType::MOD_EQ ||
         this->current_tok.type == TokenType::RSH_EQ || this->current_tok.type == TokenType::LSH_EQ || this->current_tok.type == TokenType::LRSH_EQ ||
@@ -3224,76 +3216,12 @@ Prs Parser::assignment_expr() {
         this->current_tok.type == TokenType::WRAP_MINUS_EQ || this->current_tok.type == TokenType::WRAP_MUL_EQ ||
         this->current_tok.type == TokenType::SAT_PLUS_EQ || this->current_tok.type == TokenType::SAT_MINUS_EQ ||
         this->current_tok.type == TokenType::SAT_MUL_EQ || this->current_tok.type == TokenType::SAT_LSH_EQ) {
-        bool is_array_access = std::holds_alternative<ArrayAccessNode*>(left);
-        bool is_prop = std::holds_alternative<PropertyAccessNode*>(left);
         Token op_tok = this->current_tok;
         this->advance();
-        AnyNode right;
-        if (op_tok.type == TokenType::EQ) {
-            size_t next_i = index + 1;
-            if (this->current_tok.type == TokenType::IDENTIFIER && next_i < tokens.size() && tokens[next_i].type == TokenType::EQ) {
-                right = res.reg(this->assignment_expr());
-            } else {
-                right = res.reg(this->text_unops());
-            }
-        } else {
-            right = res.reg(this->text_unops());
-        }
-
+        AnyNode right = res.reg(this->assignment_expr());
         if (res.error) return res.to_prs();
-        if (is_prop) {
-            auto& prop = std::get<PropertyAccessNode*>(left);
-            Token field = prop->property_name;
-
-            TokenType binop_type;
-            switch (op_tok.type) {
-            case TokenType::EQ: binop_type = TokenType::EQ; break;
-            case TokenType::PLUS_EQ: binop_type = TokenType::PLUS; break;
-            case TokenType::MINUS_EQ: binop_type = TokenType::MINUS; break;
-            case TokenType::MUL_EQ: binop_type = TokenType::MUL; break;
-            case TokenType::DIV_EQ: binop_type = TokenType::DIV; break;
-            case TokenType::MOD_EQ: binop_type = TokenType::MOD; break;
-            case TokenType::RSH_EQ: binop_type = TokenType::RSHIFT; break;
-            case TokenType::LSH_EQ: binop_type = TokenType::LSHIFT; break;
-            case TokenType::LRSH_EQ: binop_type = TokenType::LOGICAL_RSHIFT; break;
-            case TokenType::RROT_EQ: binop_type = TokenType::R_ROT; break;
-            case TokenType::LROT_EQ: binop_type = TokenType::L_ROT; break;
-            case TokenType::BIT_X_EQ: binop_type = TokenType::BITWISE_XOR; break;
-            case TokenType::BIT_O_EQ: binop_type = TokenType::PIPE; break;
-            case TokenType::BIT_A_EQ: binop_type = TokenType::AMPERSAND; break;
-            case TokenType::WRAP_PLUS_EQ: binop_type = TokenType::WRAP_PLUS; break;
-            case TokenType::WRAP_MINUS_EQ: binop_type = TokenType::WRAP_MINUS; break;
-            case TokenType::WRAP_MUL_EQ: binop_type = TokenType::WRAP_MUL; break;
-            case TokenType::SAT_PLUS_EQ: binop_type = TokenType::SAT_PLUS; break;
-            case TokenType::SAT_MINUS_EQ: binop_type = TokenType::SAT_MINUS; break;
-            case TokenType::SAT_MUL_EQ: binop_type = TokenType::SAT_MUL; break;
-            case TokenType::SAT_LSH_EQ: binop_type = TokenType::SAT_LSH; break;
-            default: res.failure(new InvalidSyntaxError("QC-S057: Unsupported op for struct fields", op_tok.pos)); return res.to_prs();
-            }
-            AnyNode lhsBase = *(prop->base);
-            if (binop_type == TokenType::EQ) { return res.success(new FieldAssignNode(lhsBase, field, right)); }
-            AnyNode rhsBase = *(prop->base);
-            auto readProp = new PropertyAccessNode(rhsBase, field);
-            AnyNode readPropNode = readProp;
-            Token bin_tok(binop_type, get_token_name(binop_type), op_tok.pos);
-            AnyNode binExpr = AnyNode{new BinOpNode(readPropNode, bin_tok, right)};
-            return res.success(new FieldAssignNode(lhsBase, field, binExpr));
-        }
-        if (is_array_access) {
-            if (op_tok.type != TokenType::EQ) {
-                res.failure(new InvalidSyntaxError("QC-S058: Compound assignment (+=, -=, etc.) not supported "
-                                                   "for "
-                                                   "array access",
-                                                   op_tok.pos));
-                return res.to_prs();
-            }
-
-            return res.success(new ArrayAssignNode(left, right));
-        }
-
         return res.success(new AssignExprNode(left, op_tok, right));
     }
-
     return res.success(left);
 }
 static bool is_statement_node(const Prs& st) {
@@ -4484,7 +4412,7 @@ void Parser::parse_user_type(ParseResult& res) {
                    tt == TokenType::NIBBLE || tt == TokenType::FLOAT || tt == TokenType::DOUBLE || tt == TokenType::ADDR_T || tt == TokenType::BOOL ||
                    tt == TokenType::QBOOL || tt == TokenType::CHAR || tt == TokenType::LONG_INT || tt == TokenType::SHORT_INT ||
                    tt == TokenType::LONG_DOUBLE || tt == TokenType::BYTE || tt == TokenType::LPAREN || tt == TokenType::AI64U_T ||
-                   tt == TokenType::AI64_T || tt == TokenType::I32U_T || tt == TokenType::I16U_T;
+                   tt == TokenType::AI64_T || tt == TokenType::I32U_T || tt == TokenType::I16U_T || tt ==  TokenType::AI128U_T || tt == TokenType::AI128_T;
         };
         if (!is_type_or_literal_token(this->current_tok.type)) {
             res.failure(new InvalidSyntaxError("QC-S076: Expected type or literal in type alias", this->current_tok.pos));
@@ -5895,8 +5823,10 @@ Aer Parser::parse() {
     FuncDefNode* main_func_ptr = nullptr;
 
     while (this->current_tok.type != TokenType::EOFT) {
-        Prs result = this->statement();
-
+        Prs result;
+        try {
+            result = this->statement();
+        } catch (Error* e) { return Aer{nullptr, e}; }
         if (std::holds_alternative<Error*>(result)) { return Aer{nullptr, std::get<Error*>(result)}; }
 
         AnyNode stmt = std::visit(
@@ -5957,5 +5887,5 @@ Aer Parser::parse() {
             }
         }
     }
-    return Aer{new StatementsNode(stmts, true), nullptr, this->user_types};
+    return Aer{new StatementsNode(stmts, true), nullptr, this->user_types, this->typeofNodes};
 }

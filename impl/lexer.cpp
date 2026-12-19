@@ -55,6 +55,7 @@ Token Lexer::make_number() {
             break;
         }
     }
+    bool is_mega_long = false;
     if (is_hex) {
         while (this->current_char != '\0' && isCharInSet(this->current_char, DIGITS + "abcdefABCDEF'")) {
             if (this->current_char == '\'') { this->advance(); }
@@ -64,6 +65,14 @@ Token Lexer::make_number() {
         size_t val = std::stoull(num, nullptr, 16);
         if (this->current_char == 'l') {
             this->advance();
+            if (this->current_char == 'l' || this->current_char == 'L') {
+                this->advance();
+                if (this->current_char == 'l' || this->current_char == 'L') {
+                    this->advance();
+                    return Token(TokenType::AI128_T, std::to_string(val), start_pos);
+                }
+                return Token(TokenType::AI64_T, std::to_string(val), start_pos);
+            }
             return Token(TokenType::LONG_INT, std::to_string(val), start_pos);
         } else if (this->current_char == 'i') {
             this->advance();
@@ -87,6 +96,7 @@ Token Lexer::make_number() {
             return Token(TokenType::NIBBLE, std::to_string(val), start_pos);
         }
         if (this->current_char == 'z') {
+            this->advance();
             if (this->current_char == 's') {
                 this->advance();
                 return Token(TokenType::AI64_T, std::to_string(val), start_pos);
@@ -94,6 +104,7 @@ Token Lexer::make_number() {
                 this->advance();
                 return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
             }
+            return Token(TokenType::AI64_T, std::to_string(val), start_pos);
         }
         if (this->current_char == 'u' || this->current_char == 'U') {
             this->advance();
@@ -101,6 +112,10 @@ Token Lexer::make_number() {
                 this->advance();
                 if (this->current_char == 'l' || this->current_char == 'L') {
                     this->advance();
+                    if (this->current_char == 'l' || this->current_char == 'L') {
+                        this->advance();
+                        return Token(TokenType::AI128U_T, std::to_string(val), start_pos);
+                    }
                     return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
                 }
             }
@@ -108,10 +123,6 @@ Token Lexer::make_number() {
                 this->advance();
                 return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
             }
-        }
-        if (this->current_char == 'z' || this->current_char == 'Z') {
-            this->advance();
-            return Token(TokenType::AI64_T, std::to_string(val), start_pos);
         }
         return Token(TokenType::ADDR_T, std::to_string(val), start_pos);
     } else if (is_octal) {
@@ -123,6 +134,14 @@ Token Lexer::make_number() {
         size_t val = std::stoull(num, nullptr, 8);
         if (this->current_char == 'l') {
             this->advance();
+            if (this->current_char == 'l' || this->current_char == 'L') {
+                this->advance();
+                if (this->current_char == 'l' || this->current_char == 'L') {
+                    this->advance();
+                    return Token(TokenType::AI128_T, std::to_string(val), start_pos);
+                }
+                return Token(TokenType::AI64_T, std::to_string(val), start_pos);
+            }
             return Token(TokenType::LONG_INT, std::to_string(val), start_pos);
         } else if (this->current_char == 'i') {
             this->advance();
@@ -156,6 +175,7 @@ Token Lexer::make_number() {
             }
         }
         if (this->current_char == 'z') {
+            this->advance();
             if (this->current_char == 's') {
                 this->advance();
                 return Token(TokenType::AI64_T, std::to_string(val), start_pos);
@@ -163,6 +183,8 @@ Token Lexer::make_number() {
                 this->advance();
                 return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
             }
+
+            return Token(TokenType::AI64_T, std::to_string(val), start_pos);
         }
         if (this->current_char == 'u' || this->current_char == 'U') {
             this->advance();
@@ -170,6 +192,10 @@ Token Lexer::make_number() {
                 this->advance();
                 if (this->current_char == 'l' || this->current_char == 'L') {
                     this->advance();
+                    if (this->current_char == 'l' || this->current_char == 'L') {
+                        this->advance();
+                        return Token(TokenType::AI128U_T, std::to_string(val), start_pos);
+                    }
                     return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
                 }
             }
@@ -177,10 +203,6 @@ Token Lexer::make_number() {
                 this->advance();
                 return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
             }
-        }
-        if (this->current_char == 'z' || this->current_char == 'Z') {
-            this->advance();
-            return Token(TokenType::AI64_T, std::to_string(val), start_pos);
         }
         return Token(TokenType::ADDR_T, std::to_string(val), start_pos);
     } else if (is_binary) {
@@ -192,6 +214,14 @@ Token Lexer::make_number() {
         size_t val = std::stoull(num, nullptr, 2);
         if (this->current_char == 'l') {
             this->advance();
+            if (this->current_char == 'l' || this->current_char == 'L') {
+                this->advance();
+                if (this->current_char == 'l' || this->current_char == 'L') {
+                    this->advance();
+                    return Token(TokenType::AI128_T, std::to_string(val), start_pos);
+                }
+                return Token(TokenType::AI64_T, std::to_string(val), start_pos);
+            }
             return Token(TokenType::LONG_INT, std::to_string(val), start_pos);
         } else if (this->current_char == 'i') {
             this->advance();
@@ -225,6 +255,7 @@ Token Lexer::make_number() {
             }
         }
         if (this->current_char == 'z') {
+            this->advance();
             if (this->current_char == 's') {
                 this->advance();
                 return Token(TokenType::AI64_T, std::to_string(val), start_pos);
@@ -232,6 +263,7 @@ Token Lexer::make_number() {
                 this->advance();
                 return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
             }
+            return Token(TokenType::AI64_T, std::to_string(val), start_pos);
         }
         if (this->current_char == 'u' || this->current_char == 'U') {
             this->advance();
@@ -239,6 +271,10 @@ Token Lexer::make_number() {
                 this->advance();
                 if (this->current_char == 'l' || this->current_char == 'L') {
                     this->advance();
+                    if (this->current_char == 'l' || this->current_char == 'L') {
+                        this->advance();
+                        return Token(TokenType::AI128U_T, std::to_string(val), start_pos);
+                    }
                     return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
                 }
             }
@@ -246,10 +282,6 @@ Token Lexer::make_number() {
                 this->advance();
                 return Token(TokenType::AI64U_T, std::to_string(val), start_pos);
             }
-        }
-        if (this->current_char == 'z' || this->current_char == 'Z') {
-            this->advance();
-            return Token(TokenType::AI64_T, std::to_string(val), start_pos);
         }
         return Token(TokenType::ADDR_T, std::to_string(val), start_pos);
     } else {
@@ -266,9 +298,17 @@ Token Lexer::make_number() {
                 is_float = true;
                 this->advance();
                 break;
-            } else if (this->current_char == 'l') {
+            } else if (this->current_char == 'l' || this->current_char == 'L') {
                 is_long = true;
                 this->advance();
+                if (this->current_char == 'l' || this->current_char == 'L') {
+                    this->advance();
+                    is_addrt = true;
+                    if (this->current_char == 'l' || this->current_char == 'L') {
+                        is_mega_long = true;
+                        this->advance();
+                    }
+                }
                 break;
             } else if (this->current_char == 's') {
                 is_short = true;
@@ -278,6 +318,17 @@ Token Lexer::make_number() {
                     is_nibble = true;
                 }
                 break;
+            } else if (this->current_char == 'z') {
+                this->advance();
+                if (this->current_char == 's') {
+                    this->advance();
+                    is_long = true;
+                    is_addrt = true;
+                } else if (this->current_char == 'u') {
+                    this->advance();
+                    is_nibble = true;
+                    is_addrt = true;
+                }
             } else if (this->current_char == 'a' || this->current_char == 'u') {
                 is_addrt = true;
                 this->advance();
@@ -336,6 +387,10 @@ Token Lexer::make_number() {
                         this->advance();
                         is_addrt = true;
                         is_nibble = true;
+                        if (this->current_char == 'l' || this->current_char == 'L') {
+                            is_mega_long = true;
+                            this->advance();
+                        }
                     }
                 } else if (this->current_char == 'z' || this->current_char == 'Z') {
                     this->advance();
@@ -357,6 +412,8 @@ Token Lexer::make_number() {
         if (is_long) return Token(TokenType::LONG_DOUBLE, num, start_pos);
         return Token(TokenType::DOUBLE, num, start_pos);
     }
+    if (is_mega_long && is_nibble) return Token(TokenType::AI128U_T, num, start_pos);
+    if (is_mega_long) return Token(TokenType::AI128_T, num, start_pos);
     if (is_short && is_long && is_nibble) return Token(TokenType::I32U_T, num, start_pos);
     if (is_short && is_nibble) return Token(TokenType::I16U_T, num, start_pos);
     if (is_addrt && is_long) return Token(TokenType::AI64_T, num, start_pos);
@@ -380,7 +437,6 @@ Token Lexer::make_identifier() {
     if (id == "qtrue" || id == "qfalse" || id == "both" || id == "none") { return Token(TokenType::QBOOL, id, start_pos); }
     if (id == "sizeof") { return Token(TokenType::SIZEOF, id, start_pos); }
     if (id == "as") { return Token(TokenType::AS, id, start_pos); }
-    if (id == "typeof") { return Token(TokenType::TYPEOF, id, start_pos); }
     return Token(TokenType::IDENTIFIER, id, start_pos);
 }
 Token Lexer::make_string() {

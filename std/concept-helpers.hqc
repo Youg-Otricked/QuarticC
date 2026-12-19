@@ -1,0 +1,29 @@
+//!===----------------------------------------------------------------------===!//
+//!
+//! Part of the QuarticC programming language standard library, MIT license.
+//!
+//!===----------------------------------------------------------------------===!//
+//!
+//! Standard Library concept helpers.
+namespace Exported {
+}
+namespace Concepts {
+    void types_eq<T, V>() {
+        comptime if (T != V) {
+            `compile_error("concept expected equal types (got ");
+            `compile_error(T, true); // type 1
+            `compile_error(", expected ", true);
+            `compile_error(V, true); // type 2
+            `compile_error(".)", true);
+        }
+    }
+    void types_not_eq<T, V>() {
+        comptime if (T == V) {
+            `compile_error("concept expected differing types (expected ");
+            `compile_error(T, true); // type 1
+            `compile_error(", to not be ", true);
+            `compile_error(V, true); // type 2
+            `compile_error(".)", true);
+        }
+    }
+}
