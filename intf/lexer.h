@@ -20,7 +20,7 @@ inline bool is_keyword(const std::string& id) {
         /* special types */ id == "void" || id == "auto" ||
         /* functions / lambdas */ id == "return" || id == "fn" ||
         /* q stuff */ id == "qif" || id == "qelse" || id == "qelif" || id == "qswitch" ||
-        /* usertypes */ id == "class" || id == "struct" || id == "enum" || id == "type" ||
+        /* usertypes */ id == "class" || id == "struct" || id == "enum" || id == "type" || id == "bitset" ||
         /* extern */ id == "foreign" || id == "extern" ||
         /* namespace */ id == "namespace" || // i̶m̶ ̶t̶o̶o̶ ̶l̶a̶z̶y̶ ̶t̶o̶ ̶d̶o̶ ̶t̶h̶e̶ ̶r̶e̶s̶t̶ ̶o̶f̶ ̶t̶h̶i̶s̶ ̶r̶e̶o̶r̶g̶i̶n̶i̶z̶a̶t̶i̶o̶n̶ nevermind i did it. why did i do this. Also yes
                                              // i am using neovim and did just manually type

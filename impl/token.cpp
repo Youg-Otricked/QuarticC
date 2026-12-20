@@ -46,7 +46,7 @@ Position::Position() {
     this->column = 0;
     this->length = 1;
 }
-std::string Position::string(size_t context) const {
+std::string Position::string(uint32_t context) const {
     const auto& file = SourceManager::instance().get(this->file_id);
     if (file.content.empty() || index > file.content.size()) { return "\n"; }
     std::vector<std::string> lines;
@@ -71,7 +71,7 @@ std::string Position::string(size_t context) const {
     }
     return result;
 }
-std::string Position::arrow_string(size_t context) const {
+std::string Position::arrow_string(uint32_t context) const {
     const auto& file = SourceManager::instance().get(this->file_id);
     if (file.content.empty() || index > file.content.size()) { return "\n"; }
     std::vector<std::string> lines;
@@ -106,7 +106,7 @@ std::string Position::arrow_string(size_t context) const {
     }
     return result;
 }
-Position::Position(uint32_t file_id, size_t index, size_t line, size_t column) {
+Position::Position(uint32_t file_id, uint32_t index, uint32_t line, uint32_t column) {
     this->file_id = file_id;
     this->index = index;
     this->line = line;

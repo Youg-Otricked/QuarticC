@@ -162,6 +162,7 @@ llvm::Type* LLVMCompiler::llvmTypeFor(std::string qcType) {
         genericiseOrFindUnion(type);
         return unionTypes[type];
     }
+    if (bitsetTypes.contains(type)) { return llvmTypeFor(userTypes.at(type).bitsetType); }
     if (patternTypes.find(type) != patternTypes.end()) return patternTypes[type];
     if (type == "function" || type == "fn" || type.starts_with("fn (") || type.starts_with("fn(")) { return builder->getPtrTy(); }
     if (type == "void") return builder->getVoidTy();
@@ -456,6 +457,8 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
             generateRawUnion(resolved, userTypes.at(resolved));
         } else if (unionTypes.count(resolved) && unionTypes.at(resolved)->isOpaque()) {
             generateUnion(resolved, userTypes.at(resolved));
+        } else if (bitsetTypes.count(resolved) && bitsetTypes.at(resolved).first.empty()) {
+            generateBitset(resolved, userTypes.at(resolved));
         }
     }
     std::string mangled_class_name = className + "<";
@@ -578,6 +581,8 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
                             generateRawUnion(resolvedType, userTypes.at(resolvedType));
                         } else if (unionTypes.count(resolvedType) && unionTypes.at(resolvedType)->isOpaque()) {
                             generateUnion(resolvedType, userTypes.at(resolvedType));
+                        } else if (bitsetTypes.count(resolvedType) && bitsetTypes.at(resolvedType).first.empty()) {
+                            generateBitset(resolvedType, userTypes.at(resolvedType));
                         }
                     }
                 }
@@ -994,6 +999,8 @@ llvm::StructType* LLVMCompiler::generateGenericStruct(std::string structName, Us
             generateRawUnion(resolved, userTypes.at(resolved));
         } else if (unionTypes.count(resolved) && unionTypes.at(resolved)->isOpaque()) {
             generateUnion(resolved, userTypes.at(resolved));
+        } else if (bitsetTypes.count(resolved) && bitsetTypes.at(resolved).first.empty()) {
+            generateBitset(resolved, userTypes.at(resolved));
         }
     }
     std::string mangled_struct_name = structName + "<";
@@ -1051,6 +1058,8 @@ llvm::StructType* LLVMCompiler::generateGenericStruct(std::string structName, Us
                     generateRawUnion(resolved, userTypes.at(resolved));
                 } else if (unionTypes.count(resolved) && unionTypes.at(resolved)->isOpaque()) {
                     generateUnion(resolved, userTypes.at(resolved));
+                } else if (bitsetTypes.count(resolved) && bitsetTypes.at(resolved).first.empty()) {
+                    generateBitset(resolved, userTypes.at(resolved));
                 }
             }
         }
@@ -1272,6 +1281,8 @@ void LLVMCompiler::generateStruct(const std::string& mapKey, UserTypeInfo& info)
                 generateRawUnion(resolved, userTypes.at(resolved));
             } else if (unionTypes.count(resolved) && unionTypes.at(resolved)->isOpaque()) {
                 generateUnion(resolved, userTypes.at(resolved));
+            } else if (bitsetTypes.count(resolved) && bitsetTypes.at(resolved).first.empty()) {
+                generateBitset(resolved, userTypes.at(resolved));
             }
         }
         llvm::Type* ty = llvmTypeFor(field.type);
@@ -1387,6 +1398,8 @@ void LLVMCompiler::generateClass(const std::string& mapKey, UserTypeInfo& info) 
                         generateRawUnion(resolved, userTypes.at(resolved));
                     } else if (unionTypes.count(resolved) && unionTypes.at(resolved)->isOpaque()) {
                         generateUnion(resolved, userTypes.at(resolved));
+                    } else if (bitsetTypes.count(resolved) && bitsetTypes.at(resolved).first.empty()) {
+                        generateBitset(resolved, userTypes.at(resolved));
                     }
                 }
                 if (field.isStatic) {
@@ -1431,6 +1444,69 @@ void LLVMCompiler::generateClass(const std::string& mapKey, UserTypeInfo& info) 
     if (classTypes[mapKey]->isOpaque()) { classTypes[mapKey]->setBody(fieldTypes); }
     namespaceStack = oldNamespaceStack;
 }
+void LLVMCompiler::generateBitset(const std::string& mapKey, UserTypeInfo& info) {
+    if (!bitsetTypes.count(mapKey) || !bitsetTypes.at(mapKey).first.empty()) return;
+    auto oldNamespaceStack = namespaceStack;
+    namespaceStack.clear();
+    if (!info.namespace_path.empty()) {
+        size_t start = 0;
+        size_t pos;
+        while ((pos = info.namespace_path.find("::", start)) != std::string::npos) {
+            namespaceStack.push_back(info.namespace_path.substr(start, pos - start));
+            start = pos + 2;
+        }
+        namespaceStack.push_back(info.namespace_path.substr(start));
+    }
+    namespaceStack.push_back(topLevel(mapKey));
+    std::vector<llvm::Type*> fieldTypes;
+    if (!is_primint_type(info.bitsetType)) {
+        cg_error(info.pos, "bitset backing type is not a primitive integer type", "QC-BTST");
+        return;
+    }
+    size_t totalBits = 0;
+    size_t maxBits = module->getDataLayout().getTypeAllocSizeInBits(llvmTypeFor(info.bitsetType));
+    auto& bitsetIfo = info;
+    std::unordered_map<std::string, size_t> offsets;
+    std::unordered_map<std::string, size_t> sizes;
+    for (BitsetField field : bitsetIfo.bitsetFields) {
+        field.type = resolveTypeName(field.type, false);
+        std::string resolvedType = field.type;
+        if (resolvedType.ends_with("*")) {
+            std::string resolved = resolvedType;
+            if (structTypes.count(resolved) && structTypes.at(resolved)->isOpaque()) {
+                generateStruct(resolved, userTypes.at(resolved));
+            } else if (classTypes.count(resolved) && classTypes.at(resolved)->isOpaque()) {
+                generateClass(resolved, userTypes.at(resolved));
+            } else if (enumTypes.count(resolved) && enumTypes.at(resolved)->isOpaque()) {
+                generateEnum(resolved, userTypes.at(resolved));
+            } else if (rawUnionTypes.count(resolved) && rawUnionTypes.at(resolved)->isOpaque()) {
+                generateRawUnion(resolved, userTypes.at(resolved));
+            } else if (unionTypes.count(resolved) && unionTypes.at(resolved)->isOpaque()) {
+                generateUnion(resolved, userTypes.at(resolved));
+            } else if (bitsetTypes.count(resolved) && bitsetTypes.at(resolved).first.empty()) {
+                generateBitset(resolved, userTypes.at(resolved));
+            }
+        }
+        llvm::Type* resolved = llvmTypeFor(resolvedType);
+        if (resolved == nullptr) {
+            cg_error(info.pos, "failed to resolve field type", "QC-BSTY");
+            return;
+        }
+        offsets[field.name] = totalBits;
+        sizes[field.name] = field.size.empty() ? module->getDataLayout().getTypeAllocSizeInBits(resolved) : std::stoull(field.size);
+        totalBits += sizes[field.name];
+        fieldTypes.push_back(llvmTypeFor(resolvedType));
+    }
+    if (totalBits > maxBits) {
+        cg_error(info.pos, "total bitset size larger than backing type", "QC-BSTY");
+        cg_note(info.pos, std::to_string(totalBits) + " vs " + std::to_string(maxBits));
+        return;
+    }
+    bitsetTypes[mapKey] = std::make_pair(bitsetIfo.bitsetFields, fieldTypes);
+    bitsetFieldOffsets[mapKey] = offsets;
+    bitsetFieldSizes[mapKey] = sizes;
+    namespaceStack = oldNamespaceStack;
+}
 void LLVMCompiler::createUserTypes() {
     for (auto& [mapKey, info] : userTypes) { add_type_warning(mapKey, info.pos); }
     for (auto& [mapKey, info] : userTypes) {
@@ -1442,6 +1518,9 @@ void LLVMCompiler::createUserTypes() {
             genericConcepts[mapKey] = false;
             concepts[mapKey] = info.conceptInfo;
         }
+    }
+    for (auto& [mapKey, info] : userTypes) {
+        if (info.kind == UserTypeKind::Bitset) { bitsetTypes[mapKey]; }
     }
     for (auto& [mapKey, info] : userTypes) {
         if (info.kind == UserTypeKind::Union) {
@@ -1548,6 +1627,9 @@ void LLVMCompiler::createUserTypes() {
         if (info.kind == UserTypeKind::Union) { generateUnion(mapKey, info); }
     }
     for (auto& [mapKey, info] : userTypes) {
+        if (info.kind == UserTypeKind::Bitset) { generateBitset(mapKey, info); }
+    }
+    for (auto& [mapKey, info] : userTypes) {
         if (info.kind != UserTypeKind::Class) continue;
         if (!info.generics.empty()) continue;
         auto oldNamespaceStack = namespaceStack;
@@ -1636,6 +1718,74 @@ void LLVMCompiler::createUserTypes() {
                 returnConcept = "";
                 baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
             }
+            if (!baseFuncTy) return;
+            for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
+            llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
+            llvm::Function* fn = module->getFunction(methodName);
+            if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, methodName, module); }
+            llvm::SmallVector<llvm::Metadata*, 4> retTypes;
+            for (auto& ret : method.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+            if (method.is_volatile) {
+                fn->addFnAttr(llvm::Attribute::NoInline);
+                fn->addFnAttr(llvm::Attribute::OptimizeNone);
+                fn->addFnAttr("noipa");
+            }
+            fn->setMetadata("qc.return_types", llvm::MDNode::get(context, retTypes));
+            for (size_t i = 1; i < fnTy->getNumParams(); i++) {
+                if (method.params[i - 1].type.value.starts_with("out ")) {
+                    fn->addParamAttr(i, llvm::Attribute::WriteOnly);
+                    fn->addParamAttr(i, llvm::Attribute::getWithCaptureInfo(context, llvm::CaptureInfo::none()));
+                } else if (method.params[i - 1].type.value.starts_with("inout ")) {
+                    fn->addParamAttr(i, llvm::Attribute::getWithCaptureInfo(context, llvm::CaptureInfo::none()));
+                }
+                if (method.params[i - 1].type.value.ends_with("restrict")) { fn->addParamAttr(i, llvm::Attribute::NoAlias); }
+            }
+            deducingReturn = savedDeducingReturn;
+            returnConcept = savedRetConcept;
+            classMethods[mapKey][method.name_tok.value].push_back(fn);
+        }
+        namespaceStack = oldNamespaceStack;
+    }
+    for (auto& [mapKey, info] : userTypes) {
+        if (info.kind != UserTypeKind::Bitset) continue;
+        auto oldNamespaceStack = namespaceStack;
+        namespaceStack.clear();
+        if (!info.namespace_path.empty()) {
+            size_t start = 0;
+            size_t pos;
+            while ((pos = info.namespace_path.find("::", start)) != std::string::npos) {
+                namespaceStack.push_back(info.namespace_path.substr(start, pos - start));
+                start = pos + 2;
+            }
+            namespaceStack.push_back(info.namespace_path.substr(start));
+        }
+        namespaceStack.push_back(mapKey);
+        std::unordered_map<std::string, int> nameCounts;
+        for (auto& method : info.classMethods) { nameCounts[method.name_tok.value]++; }
+        for (size_t methodIdx = 0; methodIdx < info.classMethods.size(); methodIdx++) {
+            auto& method = info.classMethods[methodIdx];
+            if (std::find(genericMethodIndices[mapKey].begin(), genericMethodIndices[mapKey].end(), methodIdx) !=
+                genericMethodIndices[mapKey].end()) {
+                continue;
+            }
+            std::string methodName = mapKey + "_" + method.name_tok.value;
+            for (auto& param : method.params) { methodName += "_" + (param.signature.has_value() ? std::string("fn") : param.type.value); }
+            std::vector<llvm::Type*> paramTypes;
+            paramTypes.push_back(llvm::PointerType::get(context, 0));
+            llvm::FunctionType* baseFuncTy = nullptr;
+            bool savedDeducingReturn = deducingReturn;
+            std::string savedRetConcept = returnConcept;
+            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+                deducingReturn = true;
+                returnConcept = method.return_types[0].value;
+                baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+            } else {
+                deducingReturn = false;
+                returnConcept = "";
+                baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+            }
+            if (!baseFuncTy) return;
             for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
             llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
             llvm::Function* fn = module->getFunction(methodName);
@@ -1883,9 +2033,6 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         bool srcSigned = is_unsigned_type(getExpressionType((*bin)->left_node));
         bool dstSigned = is_unsigned_type(typeNode->tok.value);
         if (srcTy->isIntegerTy() && dstTy->isIntegerTy()) {
-            if (srcSigned != dstSigned) {
-                warn("signed-unsigned-cast", get_pos(*bin), "casting between unsigned and signed integer types", "QC-W021");
-            }
             unsigned srcBits = srcTy->getIntegerBitWidth();
             unsigned dstBits = dstTy->getIntegerBitWidth();
             if (dstBits > srcBits) return srcSigned ? builder->CreateSExt(value, dstTy) : builder->CreateZExt(value, dstTy);
@@ -1910,8 +2057,7 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             }
             return extractArrayAsValue(builder->CreateExtractValue(value, 1), dstTy);
         }
-        cg_error(get_pos(*bin), "cannot cast type " + getExpressionType((*bin)->left_node, false) + " to " + typeNode->tok.value, "QC-AS01");
-        return nullptr;
+        return castValue(value, dstTy, resolveTypeName(typeNode->tok.value, false), getExpressionType((*bin)->left_node), get_pos(*bin), true);
     }
     if (op == TokenType::AND || op == TokenType::OR) {
         llvm::Value* L = emitExpr((*bin)->left_node);
@@ -3853,6 +3999,57 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
             return nullptr;
         }
     }
+    if (PropertyAccessNode* propAcc = safe_get<PropertyAccessNode>((*asn)->target)) {
+        if (bitsetTypes.contains(resolveTypeName(getExpressionType(*(propAcc->base), false), false))) {
+            std::string fullType = resolveTypeName(getExpressionType(*(propAcc->base), false), false);
+            if (bitsetFieldOffsets[fullType].contains(propAcc->property_name.value)) {}
+            size_t bitOffset = bitsetFieldOffsets[fullType][propAcc->property_name.value];
+            size_t finalWidth = bitsetFieldSizes[fullType][propAcc->property_name.value];
+            PropertyAccessNode* nested = propAcc;
+            std::string full_nested_type = fullType;
+            while (PropertyAccessNode* temp = safe_get<PropertyAccessNode>(*nested->base)) {
+                std::string parentType = resolveTypeName(getExpressionType(*(temp->base), false), false);
+                if (bitsetTypes.contains(parentType)) {
+                    nested = temp;
+                    full_nested_type = parentType;
+                    bitOffset += bitsetFieldOffsets[full_nested_type][nested->property_name.value];
+                } else
+                    break;
+            }
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__) && defined(__SIZEOF_INT128__) ||                                                 \
+    (defined(_INTEGRAL_MAX_BITS) && _INTEGRAL_MAX_BITS >= 128)
+            __uint128_t fieldMask = ((__uint128_t)1ULL << finalWidth) - 1;
+            __uint128_t shiftedMask = fieldMask << bitOffset;
+            std::string type = "ai128u_t";
+            llvm::Value* value_mask = llvm::ConstantInt::get(
+                context, llvm::APInt(128, {static_cast<uint64_t>(fieldMask), static_cast<uint64_t>(fieldMask >> 64)}));
+            llvm::Value* shifted_mask = llvm::ConstantInt::get(
+                context, llvm::APInt(128, {static_cast<uint64_t>(shiftedMask), static_cast<uint64_t>(shiftedMask >> 64)}));
+#else
+            unsigned long long fieldMask = (1ULL << finalWidth) - 1;
+            unsigned long long shiftedMask = fieldMask << bitOffset;
+            llvm::Value* value_mask = builder->getInt64(fieldMask);
+            std::string type = "addr_t";
+            llvm::Value* shifted_mask = builder->getInt64(shiftedMask);
+#endif
+            llvm::Value* alloc = emitLValue(*(nested->base));
+            std::string backingType = resolveTypeName(userTypes.at(baseTypeName(full_nested_type)).bitsetType, false);
+            llvm::Value* orhs = emitExpr((*asn)->value);
+            llvm::Value* rhs = orhs;
+            if (!rhs) return nullptr;
+            rhs = castValue(rhs, llvmTypeFor(backingType), backingType, getExpressionType((*asn)->value, false));
+            value_mask = castValue(value_mask, llvmTypeFor(backingType), backingType, type);
+            shifted_mask = castValue(shifted_mask, llvmTypeFor(backingType), backingType, type);
+            rhs = builder->CreateAnd(rhs, value_mask);
+            rhs = builder->CreateShl(rhs, llvm::ConstantInt::get(llvmTypeFor(backingType), bitOffset));
+            llvm::Value* lhs = builder->CreateLoad(llvmTypeFor(backingType), alloc);
+            shifted_mask = builder->CreateNot(shifted_mask);
+            lhs = builder->CreateAnd(lhs, shifted_mask);
+            lhs = builder->CreateOr(lhs, rhs);
+            builder->CreateStore(lhs, alloc);
+            return orhs;
+        }
+    }
     llvm::Value* alloc = emitLValue((*asn)->target);
     if (!alloc) {
         cg_error((*asn)->op_tok.pos,
@@ -4507,6 +4704,89 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
     }
     llvm::StructType* structTy = genericiseOrFindStruct(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false));
     llvm::StructType* classTy = genericiseOrFindClass(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false));
+    std::string resolved = resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false);
+    auto typeIt = userTypes.find(resolved);
+    if (!structTy && !classTy && typeIt != userTypes.end() && typeIt->second.kind == UserTypeKind::Bitset) {
+        const UserTypeInfo& bsInfo = typeIt->second;
+        llvm::Type* backingTy = llvmTypeFor(bsInfo.bitsetType);
+        llvm::Value* bitsetVal = llvm::ConstantInt::get(backingTy, 0);
+        for (auto& [keyNode, valueNode] : (*mapLit)->pairs) {
+            std::string fieldName;
+            if (auto key = std::get_if<VarAccessNode*>(&keyNode)) {
+                fieldName = (*key)->var_name_tok.value;
+            } else if (auto key = std::get_if<StringNode>(&keyNode)) {
+                fieldName = key->tok.value;
+            } else {
+                cg_error((*mapLit)->pos, "bitset field name must be an identifier", "QC-S141");
+                return nullptr;
+            }
+            unsigned offset = 0;
+            unsigned width = 0;
+            bool found = false;
+            for (const BitsetField& f : bsInfo.bitsetFields) {
+                unsigned w = f.size.empty() ? module->getDataLayout().getTypeSizeInBits(llvmTypeFor(f.type)) : static_cast<unsigned>(std::stoul(f.size));
+                if (f.name == fieldName) {
+                    width = w;
+                    found = true;
+                    break;
+                }
+                offset += w;
+            }
+            if (!found) {
+                cg_error((*mapLit)->pos, "unknown field '" + fieldName + "' in bitset " + (*mapLit)->struct_type, "QC-S142");
+                return nullptr;
+            }
+            llvm::Value* val = emitExpr(valueNode);
+            if (!val) return nullptr;
+            if (width == 0) continue;
+            if (val->getType()->isFloatingPointTy()) {
+                val = builder->CreateFPToUI(val, backingTy, "fptoui");
+            } else if (val->getType()->isIntegerTy()) {
+                val = builder->CreateZExtOrTrunc(val, backingTy, "cast");
+            } else {
+                cg_error((*mapLit)->pos, "bitset field initializer must be an integer or boolean", "QC-BS01");
+                return nullptr;
+            }
+            llvm::Value* masked = builder->CreateAnd(
+                val, llvm::ConstantInt::get(backingTy, llvm::APInt::getLowBitsSet(llvm::cast<llvm::IntegerType>(backingTy)->getBitWidth(), width)),
+                "mask");
+            if (offset > 0) { masked = builder->CreateShl(masked, llvm::ConstantInt::get(backingTy, offset), "shl"); }
+            bitsetVal = builder->CreateOr(bitsetVal, masked, "or");
+        }
+        unsigned offset = 0;
+        for (const BitsetField& field : bsInfo.bitsetFields) {
+            unsigned width = static_cast<unsigned>(std::stoul(field.size));
+            bool initialized = std::ranges::any_of((*mapLit)->pairs, [&](const auto& pair) {
+                std::string name;
+                if (auto key = std::get_if<VarAccessNode*>(&pair.first)) {
+                    name = (*key)->var_name_tok.value;
+                } else if (auto key = std::get_if<StringNode>(&pair.first)) {
+                    name = key->tok.value;
+                }
+                return name == field.name;
+            });
+            if (!initialized && field.defaultValue.index() != 0 && width > 0) {
+                llvm::Value* val = emitExpr(field.defaultValue);
+                if (!val) return nullptr;
+                if (val->getType()->isFloatingPointTy()) {
+                    val = builder->CreateFPToUI(val, backingTy, "fptoui");
+                } else if (val->getType()->isIntegerTy()) {
+                    val = builder->CreateZExtOrTrunc(val, backingTy, "cast");
+                } else {
+                    cg_error((*mapLit)->pos, "bitset field initializer must be an integer or boolean", "QC-BS01");
+                    return nullptr;
+                }
+                llvm::Value* masked = builder->CreateAnd(
+                    val,
+                    llvm::ConstantInt::get(backingTy, llvm::APInt::getLowBitsSet(llvm::cast<llvm::IntegerType>(backingTy)->getBitWidth(), width)),
+                    "mask");
+                if (offset > 0) { masked = builder->CreateShl(masked, llvm::ConstantInt::get(backingTy, offset), "shl"); }
+                bitsetVal = builder->CreateOr(bitsetVal, masked, "or");
+            }
+            offset += width;
+        }
+        return bitsetVal;
+    }
     if (!structTy && !classTy) {
         cg_error(get_pos(*mapLit), "unknown struct type '" + (type_override.empty() ? (*mapLit)->struct_type : type_override) + "'", "QC-T043");
         std::vector<std::pair<int, std::string>> matches;
@@ -4534,7 +4814,6 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
         return nullptr;
     }
     if (classTy) structTy = classTy;
-    std::string resolved = resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override, false);
     llvm::Value* structVal = llvm::ConstantAggregateZero::get(structTy);
     const UserTypeInfo& structInfo = userTypes.find(resolveTypeName(type_override.empty() ? (*mapLit)->struct_type : type_override))->second;
     if (classTy) {
@@ -4608,6 +4887,47 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
         if (!(*arrLit)->type.empty()) type_override = (*arrLit)->type;
         llvm::StructType* structTy = genericiseOrFindStruct(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false));
         llvm::StructType* classTy = genericiseOrFindClass(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false));
+        std::string resolved = resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false);
+        auto typeIt = userTypes.find(resolved);
+        if (!classTy && !structTy && typeIt != userTypes.end() && typeIt->second.kind == UserTypeKind::Bitset) {
+            const UserTypeInfo& info = typeIt->second;
+            std::string fullType = resolveTypeName(typeIt->first, false);
+            llvm::IntegerType* backingTy = llvm::cast<llvm::IntegerType>(llvmTypeFor(info.bitsetType));
+            llvm::Value* bitsetVal = llvm::ConstantInt::get(backingTy, 0);
+            for (size_t i = 0; i < info.bitsetFields.size(); i++) {
+                const BitsetField& field = info.bitsetFields[i];
+                llvm::Value* val = nullptr;
+                if (i < (*arrLit)->elements.size()) {
+                    val = emitExpr((*arrLit)->elements[i]);
+                } else if (field.defaultValue.index() != 0) {
+                    val = emitExpr(field.defaultValue);
+                } else {
+                    continue;
+                }
+                if (!val) return nullptr;
+                unsigned offset = bitsetFieldOffsets[fullType][field.name];
+                unsigned width = bitsetFieldSizes[fullType][field.name];
+                if (width == 0) continue;
+                if (val->getType()->isFloatingPointTy()) {
+                    llvm::Type* intEquiv = builder->getIntNTy(val->getType()->getPrimitiveSizeInBits());
+                    val = builder->CreateZExtOrTrunc(builder->CreateBitCast(val, intEquiv), backingTy, "fp_bits");
+                } else if (val->getType()->isIntegerTy()) {
+                    val = builder->CreateZExtOrTrunc(val, backingTy, "cast");
+                } else {
+                    cg_error((*arrLit)->pos, "bitset field initializer must be an integer or boolean", "QC-BS01");
+                    return nullptr;
+                }
+                llvm::Value* masked = builder->CreateAnd(
+                    val, llvm::ConstantInt::get(backingTy, llvm::APInt::getLowBitsSet(backingTy->getBitWidth(), width)), "bf_mask");
+                if (offset > 0) { masked = builder->CreateShl(masked, llvm::ConstantInt::get(backingTy, offset), "shl"); }
+                bitsetVal = builder->CreateOr(bitsetVal, masked, "or");
+            }
+            if ((*arrLit)->elements.size() > info.bitsetFields.size()) {
+                cg_error(get_pos(*arrLit), "too many fields in ordered bitset initializer", "QC-STIT");
+                return nullptr;
+            }
+            return bitsetVal;
+        }
         if (!classTy && !structTy) {
             cg_error(get_pos(*arrLit), "unknown struct type '" + (type_override.empty() ? (*arrLit)->type : type_override) + "'", "QC-T043");
             std::vector<std::pair<int, std::string>> matches;
@@ -4637,7 +4957,6 @@ llvm::Value* LLVMCompiler::emitArrLit(ArrayLiteralNode* const* arrLit, std::stri
         if (classTy) structTy = classTy;
         llvm::Value* structVal = llvm::ConstantAggregateZero::get(structTy);
         const UserTypeInfo& structInfo = userTypes.find(resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override))->second;
-        std::string resolved = resolveTypeName(type_override.empty() ? (*arrLit)->type : type_override, false);
         if (classTy) {
             auto vtableIt = vtables.find(resolved);
             if (vtableIt != vtables.end()) { structVal = builder->CreateInsertValue(structVal, vtableIt->second, 0, "vptr_field"); }
@@ -6574,6 +6893,31 @@ llvm::Value* LLVMCompiler::emitPropAcc(PropertyAccessNode* const* propAccess) {
             return builder->CreateLoad(ty, alloc);
         }
     }
+    if (bitsetTypes.contains(resolveTypeName(getExpressionType(*((*propAccess)->base), false), false))) {
+        std::string fullType = resolveTypeName(getExpressionType(*((*propAccess)->base), false), false);
+        std::string fieldName = (*propAccess)->property_name.value;
+        llvm::Value* baseVal = emitExpr(*(*propAccess)->base);
+        size_t finalWidth = bitsetFieldSizes[fullType][fieldName];
+        if (!baseVal) return nullptr;
+        llvm::Type* backingTy = llvmTypeFor(resolveTypeName(userTypes.at(baseTypeName(fullType)).bitsetType, false));
+        unsigned backingBits = backingTy->getIntegerBitWidth();
+        baseVal = builder->CreateLShr(baseVal, llvm::ConstantInt::get(backingTy, bitsetFieldOffsets[fullType][fieldName]));
+        llvm::Value* mask = llvm::ConstantInt::get(backingTy, llvm::APInt::getLowBitsSet(backingBits, finalWidth));
+        baseVal = builder->CreateAnd(baseVal, mask);
+        std::string fieldType = resolveTypeName(getExpressionType(*propAccess, false), false);
+        llvm::Type* llvmTy = llvmTypeFor(fieldType);
+        if (!is_unsigned_type(fieldType) && finalWidth < backingBits) {
+            unsigned signShift = backingBits - finalWidth;
+            llvm::Value* shiftAmt = llvm::ConstantInt::get(backingTy, signShift);
+            baseVal = builder->CreateAShr(builder->CreateShl(baseVal, shiftAmt), shiftAmt);
+        }
+        if (llvmTy->isFloatingPointTy()) {
+            llvm::Type* intEquivTy = builder->getIntNTy(finalWidth);
+            llvm::Value* truncBits = builder->CreateTrunc(baseVal, intEquivTy);
+            return builder->CreateBitCast(truncBits, llvmTy);
+        }
+        return castValue(baseVal, llvmTy, fieldType, resolveTypeName(userTypes.at(baseTypeName(fullType)).bitsetType, false));
+    }
     if (auto structTy = llvm::dyn_cast<llvm::StructType>(baseTy)) {
         if (structTy->isLiteral()) {
             if (!std::all_of(propName.begin(), propName.end(), [](unsigned char c) -> bool { return std::isdigit(c); })) {
@@ -7248,9 +7592,7 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
         }
         if (enumTypes.count(currentType) || genericEnums.count(baseTypeName(currentType))) {
             std::string member_name = resolveTypeName(currentType, false) + "." + fieldName;
-            if (enumMemberInfo.find(member_name) == enumMemberInfo.end()) {
-                return "unknown";
-            }
+            if (enumMemberInfo.find(member_name) == enumMemberInfo.end()) { return "unknown"; }
             std::vector<std::string> value = enumMemberInfo[member_name].second;
             if (value.empty()) return "unknown";
             return value[0];
@@ -7283,6 +7625,15 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
                     currentNonTypeGenericValues[gname] = gen;
                 } else {
                     currentGenericTypeStrings[gen.name] = resolveTypeName(val, false);
+                }
+            }
+            for (const auto& f : info.bitsetFields) {
+                if (f.name == fieldName) {
+                    std::string res = resolveTypeName(substituteGenerics(f.type), false);
+                    namespaceStack = savedNamespaceStack;
+                    currentGenericTypeStrings = savedGenericTypeStrings;
+                    currentNonTypeGenericValues = savedNonTypeGenerics;
+                    return res;
                 }
             }
             for (const auto& f : info.fields) {
@@ -7698,27 +8049,29 @@ llvm::Value* LLVMCompiler::emitExpr(const AnyNode& node) {
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__) && defined(__SIZEOF_INT128__) ||                                                 \
     (defined(_INTEGRAL_MAX_BITS) && _INTEGRAL_MAX_BITS >= 128)
         case TokenType::AI128_T: {
-            __int128 v;
-            try {
-                v = std::stoll(text, nullptr, 0);
-            } catch (const std::out_of_range&) { v = static_cast<__int128_t>(std::stoull(text, nullptr, 0)); }
-            return builder->getIntN(128, static_cast<__int128>(v));
+            llvm::APInt value(128, 0);
+            if (llvm::StringRef(text).getAsInteger(0, value)) { cg_error(num->tok.pos, "invalid number"); }
+            return llvm::ConstantInt::get(builder->getContext(), value);
         }
         case TokenType::AI128U_T: {
-            __uint128_t v = std::stoull(text, nullptr, 0);
-            return builder->getIntN(128, v);
+            llvm::APInt value(128, 0);
+            if (llvm::StringRef(text).getAsInteger(0, value)) { cg_error(num->tok.pos, "invalid number"); }
+            return llvm::ConstantInt::get(builder->getContext(), value);
         }
 #endif
         case TokenType::ADDR_T: {
-            llvm::APInt value(getPtrSize(), text, 10);
+            llvm::APInt value(getPtrSize(), 0);
+            if (llvm::StringRef(text).getAsInteger(0, value)) { cg_error(num->tok.pos, "invalid number"); }
             return llvm::ConstantInt::get(builder->getContext(), value);
         }
         case TokenType::BYTE: {
-            llvm::APInt value(8, text, 10);
+            llvm::APInt value(8, 0);
+            if (llvm::StringRef(text).getAsInteger(0, value)) { cg_error(num->tok.pos, "invalid number"); }
             return llvm::ConstantInt::get(builder->getContext(), value);
         }
         case TokenType::NIBBLE: {
-            llvm::APInt value(4, text, 10);
+            llvm::APInt value(4, 0);
+            if (llvm::StringRef(text).getAsInteger(0, value)) { cg_error(num->tok.pos, "invalid number"); }
             return llvm::ConstantInt::get(builder->getContext(), value);
         }
         case TokenType::FLOAT: {
@@ -9779,6 +10132,13 @@ std::vector<CTError> LLVMCompiler::compile(
             if (!method.generics.empty() && !method.is_static) { genericMethodIndices[className].push_back(methodIdx); }
         }
     }
+    for (auto& [className, info] : userTypes) {
+        if (info.kind != UserTypeKind::Bitset) continue;
+        for (size_t methodIdx = 0; methodIdx < info.classMethods.size(); methodIdx++) {
+            auto& method = info.classMethods[methodIdx];
+            if (!method.generics.empty()) { genericMethodIndices[className].push_back(methodIdx); }
+        }
+    }
     createUserTypes();
     auto createGlobal = [&](VarAssignNode* va) {
         const bool foreign = va->is_foreign;
@@ -9896,6 +10256,255 @@ std::vector<CTError> LLVMCompiler::compile(
             if (functionDefs.count(mangledName)) { emitFuncDef(*functionDefs[mangledName]); }
         }
     }
+    for (auto& [bitsetName, info] : userTypes) {
+        if (info.kind != UserTypeKind::Bitset) continue;
+        auto oldNamespaceStack = namespaceStack;
+        namespaceStack.clear();
+        if (!info.namespace_path.empty()) {
+            size_t start = 0;
+            size_t pos;
+            while ((pos = info.namespace_path.find("::", start)) != std::string::npos) {
+                namespaceStack.push_back(info.namespace_path.substr(start, pos - start));
+                start = pos + 2;
+            }
+            namespaceStack.push_back(info.namespace_path.substr(start));
+        }
+        namespaceStack.push_back(topLevel(bitsetName));
+        for (size_t methodIdx = 0; methodIdx < info.classMethods.size(); methodIdx++) {
+            auto& method = info.classMethods[methodIdx];
+            if (std::find(genericMethodIndices[bitsetName].begin(), genericMethodIndices[bitsetName].end(), methodIdx) !=
+                genericMethodIndices[bitsetName].end()) {
+                continue;
+            }
+            bool savedDeducingReturn = deducingReturn;
+            std::string savedRetConcept = returnConcept;
+            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+                deducingReturn = true;
+                returnConcept = method.return_types[0].value;
+            } else {
+                deducingReturn = false;
+                returnConcept = "";
+            }
+            if (!method.generics.empty() || method.is_header) {
+                if (method.is_header && deducingReturn) {
+                    cg_error(method.name_tok.pos, "function prototypes cannot have deduced return types", "QC-DEDU");
+                }
+                deducingReturn = savedDeducingReturn;
+                returnConcept = savedRetConcept;
+                continue;
+            }
+            llvm::Function* fn = nullptr;
+            auto& overloads = classMethods[bitsetName][method.name_tok.value];
+            bool isStatic = method.is_static;
+            size_t expectedParamOffset = isStatic ? 0 : 1;
+            for (auto* overload : overloads) {
+                if (overload->arg_size() - expectedParamOffset == method.params.size()) {
+                    bool matches = true;
+                    for (size_t i = 0; i < method.params.size(); i++) {
+                        auto& param = method.params[i];
+                        llvm::Type* expectedType;
+                        if (param.signature.has_value()) {
+                            expectedType = llvm::PointerType::get(context, 0);
+                        } else {
+                            std::string resolvedType = resolveTypeName(param.type.value, false);
+                            expectedType = llvmTypeFor(resolvedType);
+                        }
+                        llvm::Type* actualType = overload->getFunctionType()->getParamType(i + expectedParamOffset);
+                        if (expectedType != actualType && param.type.value != "...") {
+                            matches = false;
+                            break;
+                        }
+                    }
+                    if (matches) {
+                        fn = overload;
+                        break;
+                    }
+                }
+            }
+            if (!fn || !fn->empty()) continue;
+            llvm::Function* currentTarget = fn;
+            std::string methodName = fn->getName().str();
+            if (!method.modifiers.empty()) {
+                std::string implName = "_impl_" + methodName;
+                currentTarget = llvm::Function::Create(fn->getFunctionType(), llvm::Function::InternalLinkage, implName, module);
+            }
+            fn->setLinkage(llvm::GlobalValue::WeakODRLinkage);
+            llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", currentTarget);
+            builder->SetInsertPoint(entry);
+            auto oldThis = currentThis;
+            auto oldClassName = currentClassName;
+            auto oldFunction = currentFunction;
+            llvm::DISubprogram* oldSubprogram = currentSubprogram;
+            llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
+            if (config.debug_symbols) {
+                setupDebugFunction(fn, method.name_tok.value, method.name_tok.pos);
+                setDebugLocation(method.name_tok.pos);
+            }
+            enterScope();
+            currentThis = currentTarget->getArg(0);
+            if (config.debug_symbols && currentSubprogram) {
+                llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
+                    currentSubprogram, "this", 1, getDebugFile(method.name_tok.pos.file_id), getLineNoFromPos(method.name_tok.pos),
+                    getDebugType(resolveTypeName(bitsetName, false) + "*"), true);
+                diBuilder->insertDbgValueIntrinsic(
+                    currentTarget->getArg(0), debugParam, diBuilder->createExpression(),
+                    llvm::DILocation::get(builder->getContext(), getLineNoFromPos(method.name_tok.pos), 0, currentSubprogram),
+                    builder->GetInsertBlock());
+            }
+            varTypes["this"] = resolveTypeName(bitsetName, false) + "*";
+            currentClassName = resolveTypeName(bitsetName, false);
+            currentFunction = currentTarget;
+            for (size_t i = 0; i < method.params.size(); i++) {
+                auto& param = method.params[i];
+                llvm::Type* paramTy;
+                std::string typeDescriptor;
+                if (param.signature.has_value()) {
+                    paramTy = llvm::PointerType::get(context, 0);
+                    typeDescriptor = "fn";
+                    lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_types, param.signature->params);
+                } else {
+                    typeDescriptor = resolveTypeName(param.type.value, false);
+                    paramTy = llvmTypeFor(typeDescriptor);
+                }
+                if (!paramTy) {
+                    cg_error(param.name.pos, "could not resolve type '" + typeDescriptor + "' for parameter '" + param.name.value + "'", "QC-T999");
+                    return errors;
+                }
+                llvm::AllocaInst* alloc = createEntryAlloca(param.name.value, paramTy);
+                llvm::Value* argVal = currentTarget->getArg(i + expectedParamOffset);
+                if (config.debug_symbols && currentSubprogram) {
+                    llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
+                        currentSubprogram, param.name.value, i + 1 + expectedParamOffset, getDebugFile(method.name_tok.pos.file_id),
+                        getLineNoFromPos(method.name_tok.pos), getDebugType(param.type.value), true);
+                    diBuilder->insertDbgValueIntrinsic(
+                        argVal, debugParam, diBuilder->createExpression(),
+                        llvm::DILocation::get(builder->getContext(), getLineNoFromPos(method.name_tok.pos), 0, currentSubprogram),
+                        builder->GetInsertBlock());
+                }
+                builder->CreateStore(argVal, alloc);
+                locals[param.name.value] = alloc;
+                varTypes[param.name.value] = typeDescriptor;
+            }
+            if (method.body) { emitStmt(method.body); }
+            if (!builder->GetInsertBlock()->hasTerminator()) {
+                if (currentTarget->getReturnType()->isVoidTy()) {
+                    builder->CreateRetVoid();
+                } else {
+                    builder->CreateRet(llvm::Constant::getNullValue(currentTarget->getReturnType()));
+                }
+            }
+            currentSubprogram = oldSubprogram;
+            builder->SetCurrentDebugLocation(oldDebugLoc);
+            if (!method.modifiers.empty()) {
+                llvm::FunctionType* fTy = fn->getFunctionType();
+                for (int i = (int)method.modifiers.size() - 1; i >= 0; --i) {
+                    Token modTok = method.modifiers[i];
+                    if (!modifiers.count(modTok.value)) {
+                        cg_error(modTok.pos, "unknown modifier '" + modTok.value + "'", "QC-S112");
+                        continue;
+                    }
+                    ModifierInfo& modInfo = modifiers[modTok.value];
+                    bool isOutermost = (i == 0);
+                    std::string layerName = isOutermost ? methodName : ("_mod_" + std::to_string(i) + "_" + methodName);
+                    auto linkage = isOutermost ? llvm::Function::WeakODRLinkage : llvm::Function::InternalLinkage;
+                    std::string proceedName = "_proceed_" + std::to_string(i) + "_" + methodName;
+                    llvm::Function* proceedFunc = synthesizeProceed(proceedName, currentTarget, modInfo.onReturn,
+                                                                    *funcDefFromClassMethod(method, bitsetName, "_"));
+                    llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
+                    if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
+                    auto savedDefers = defersStack;
+                    defersStack.clear();
+                    auto savedErrdefers = errdefersStack;
+                    errdefersStack.clear();
+                    oldSubprogram = currentSubprogram;
+                    oldDebugLoc = builder->getCurrentDebugLocation();
+                    if (config.debug_symbols) {
+                        setupDebugFunction(layerFunc, method.name_tok.value, method.name_tok.pos);
+                        setDebugLocation(method.name_tok.pos);
+                    }
+                    enterScope();
+                    llvm::IRBuilderBase::InsertPointGuard guard(*builder);
+                    auto* entryBB = llvm::BasicBlock::Create(context, "entry", layerFunc);
+                    builder->SetInsertPoint(entryBB);
+                    auto* prevFunction = currentFunction;
+                    auto prevThis = currentThis;
+                    currentFunction = layerFunc;
+                    std::vector<llvm::Value*> forwardArgs;
+                    if (!isStatic) {
+                        currentThis = layerFunc->getArg(0);
+                        if (config.debug_symbols && currentSubprogram) {
+                            llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
+                                currentSubprogram, "this", i + 1, getDebugFile(method.name_tok.pos.file_id), getLineNoFromPos(method.name_tok.pos),
+                                getDebugType(resolveTypeName(bitsetName, false) + "*"), true);
+                            diBuilder->insertDbgValueIntrinsic(
+                                currentTarget->getArg(i + 1), debugParam, diBuilder->createExpression(),
+                                llvm::DILocation::get(builder->getContext(), getLineNoFromPos(method.name_tok.pos), 0, currentSubprogram),
+                                builder->GetInsertBlock());
+                        }
+                        varTypes["this"] = resolveTypeName(bitsetName, false) + "*";
+                        forwardArgs.push_back(currentThis);
+                    } else {
+                        currentThis = nullptr;
+                    }
+                    for (size_t pIdx = 0; pIdx < method.params.size(); pIdx++) {
+                        auto& param = method.params[pIdx];
+                        llvm::Value* argVal = layerFunc->getArg(pIdx + 1);
+                        argVal->setName(param.name.value);
+                        if (config.debug_symbols && currentSubprogram) {
+                            llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
+                                currentSubprogram, param.name.value, pIdx + 2, getDebugFile(method.name_tok.pos.file_id),
+                                getLineNoFromPos(method.name_tok.pos), getDebugType(param.type.value), true);
+                            diBuilder->insertDbgValueIntrinsic(
+                                argVal, debugParam, diBuilder->createExpression(),
+                                llvm::DILocation::get(builder->getContext(), getLineNoFromPos(method.name_tok.pos), 0, currentSubprogram),
+                                builder->GetInsertBlock());
+                        }
+                        auto* alloca = createEntryAlloca(param.name.value, argVal->getType());
+                        builder->CreateStore(argVal, alloca);
+                        locals[param.name.value] = alloca;
+                        varTypes[param.name.value] = param.signature.has_value() ? "fn" : resolveTypeName(param.type.value, false);
+                        forwardArgs.push_back(argVal);
+                    }
+                    functions["proceed"] = proceedFunc;
+                    if (modInfo.onCall) {
+                        emitStmt(modInfo.onCall);
+                    } else {
+                        if (fTy->getReturnType()->isVoidTy()) {
+                            builder->CreateCall(proceedFunc, forwardArgs);
+                            builder->CreateRetVoid();
+                        } else {
+                            llvm::Value* retVal = builder->CreateCall(proceedFunc, forwardArgs);
+                            builder->CreateRet(retVal);
+                        }
+                    }
+                    if (!builder->GetInsertBlock()->hasTerminator()) {
+                        if (fTy->getReturnType()->isVoidTy()) {
+                            builder->CreateRetVoid();
+                        } else {
+                            builder->CreateRet(llvm::ConstantAggregateZero::get(fTy->getReturnType()));
+                        }
+                    }
+                    currentFunction = prevFunction;
+                    currentThis = prevThis;
+                    functions.erase("proceed");
+                    exitScope();
+                    errdefersStack = savedErrdefers;
+                    defersStack = savedDefers;
+                    currentTarget = layerFunc;
+                    currentSubprogram = oldSubprogram;
+                    builder->SetCurrentDebugLocation(oldDebugLoc);
+                }
+            }
+            returnConcept = savedRetConcept;
+            deducingReturn = savedDeducingReturn;
+            currentThis = oldThis;
+            currentClassName = oldClassName;
+            currentFunction = oldFunction;
+            exitScope();
+        }
+        namespaceStack = oldNamespaceStack;
+    }
     for (auto& [className, info] : userTypes) {
         if (info.kind != UserTypeKind::Class || !info.generics.empty()) continue;
         auto oldNamespaceStack = namespaceStack;
@@ -9927,7 +10536,10 @@ std::vector<CTError> LLVMCompiler::compile(
                 returnConcept = "";
             }
             if (!method.generics.empty() || method.is_header) {
-                cg_error(method.name_tok.pos, "function prototypes cannot have deduced return types", "QC-DEDU");
+                if (method.is_header && deducingReturn) {
+                    cg_error(method.name_tok.pos, "function prototypes cannot have deduced return types", "QC-DEDU");
+                }
+
                 deducingReturn = savedDeducingReturn;
                 returnConcept = savedRetConcept;
                 continue;

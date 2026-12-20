@@ -190,6 +190,7 @@ rev           Revision on previous commit/todo/partial, not done yet
 oops          Forgot to add to previous commit
 change        An actual change, not a improvment or a new feature. e.g. changing a syntax. Can have an additional too, such as change(x, y)
 feat::minor   Minor feature / QOL improvment, not neccesarily a full featutre
+merge         Merge two branches, such as merge(zig-translate,master). If merging remote and local, do merge(remote/BRANCH,LOCAL)
 ```
 
 For example:

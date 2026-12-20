@@ -55,17 +55,17 @@ using AnyNode = std::variant<std::monostate, NumberNode, StringNode, CharNode, B
                              UnaryOpNode*, VarAccessNode*, VarAssignNode*, AssignExprNode*, IfNode*, QIfNode*, StatementsNode*, SwitchNode*,
                              QSwitchNode*, BreakNode*, UnreachableNode*, WhileNode*, ForNode*, ContinueNode*, CallNode*, FuncDefNode*, ReturnNode*,
                              CatchNode*, TryNode*, MultiReturnNode*, MultiVarDeclNode*, ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*,
-                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, MapLiteralNode*, NamespaceNode*,
-                             TypeValueNode, DeferNode*, ModifierNode*, MatchNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
+                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, MapLiteralNode*, NamespaceNode*, TypeValueNode, DeferNode*,
+                             ModifierNode*, MatchNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
 struct GenericType {
     std::string name;
-    bool isVariadic = false;
-    bool isNonType = false;
     std::string nonTypeKind;
     std::string constraint;
     std::string defaultValue;
-    bool negated = false;
     std::vector<std::string> subconstraints;
+    bool negated = false;
+    bool isVariadic = false;
+    bool isNonType = false;
 };
 // Add header() methods that return how the node should be printed as a header. and add it to usertypes. UGHHHHHHHHHHHh
 class Parameter;
@@ -137,8 +137,8 @@ class GotoNode {
 class FitsNode {
   public:
     Token type;
-    std::string pattern;
     Token name;
+    std::string pattern;
     struct Case {
         std::string name;
         std::vector<AnyNode> tag_exprs;
@@ -162,9 +162,9 @@ class RefVarDeclNode {
   public:
     Token type_tok;
     Token var_name_tok;
-    AnyNode target;
     Position pos;
     Position getPos() { return this->pos; }
+    AnyNode target;
     RefVarDeclNode(Token type, Token name, AnyNode target, Position p) : var_name_tok(name), target(target), pos(p) {
         type.value.erase(type.value.find_last_not_of('&') + 1);
         this->type_tok = type;
@@ -231,35 +231,35 @@ struct StructField {
     AnyNode defaultValue;
 };
 struct EnumEntry {
+    std::vector<std::string> tags;
     std::string memberName;
     std::string value;
-    std::vector<std::string> tags;
 };
 struct ClassField {
     std::string name;
     std::string type;
+    AnyNode defaultValue = std::monostate{};
     std::string access;
     bool isStatic = false;
-    AnyNode defaultValue = std::monostate{};
 };
 class ClassMethodInfo {
   public:
     Token name_tok;
     std::vector<Parameter> params;
     std::vector<Token> return_types;
-    StatementsNode* body;
-    bool is_constructor = false;
-    CallNode* parentConstructorCall = nullptr;
+    std::vector<Token> modifiers;
+    std::vector<GenericType> generics;
     std::string access;
+    StatementsNode* body;
+    CallNode* parentConstructorCall = nullptr;
     bool is_final = false;
+    bool is_constructor = false;
     bool is_volatile = false;
     bool is_static = false;
     bool is_override = false;
     bool is_virtual = false;
     bool is_header = false;
     bool is_explicit = false;
-    std::vector<Token> modifiers;
-    std::vector<GenericType> generics;
     std::string print() {
         std::string res = is_volatile ? "volatile " : "";
         if (is_final) res += "final ";
@@ -331,7 +331,7 @@ class ConceptInfo {
 struct ModifierInfo {
     std::vector<std::pair<Token, StatementsNode*>> handlers;
 };
-enum class UserTypeKind { Struct, Alias, Union, Enum, Class, Concept, Modifier, RawUnion, Pattern };
+enum class UserTypeKind { Struct, Alias, Union, Enum, Class, Concept, Modifier, RawUnion, Pattern, Bitset };
 
 struct UnionMember {
     std::string type;
@@ -344,36 +344,44 @@ class ConceptProvee {
     std::vector<std::string> namespacePath;
 };
 struct PatternValue {
-    std::string name;
     std::vector<StructField> structFields;
     std::vector<std::string> tags;
+    std::string name;
 };
 struct PatternInfo {
     std::vector<PatternValue> patterns;
 };
+struct BitsetField {
+    AnyNode defaultValue;
+    std::string size;
+    std::string type;
+    std::string name;
+};
 struct UserTypeInfo {
     Position pos;
-    bool has_vptr;
-    std::string enumType;
-    UserTypeKind kind;
-    ModifierInfo modifierInfo;
+    std::string namespace_path;
+    std::string baseFile = "";
+    std::vector<GenericType> generics;
     std::vector<ConceptProvee> provees;
+    std::vector<ClassMethodInfo> classMethods;
+    std::string bitsetType;
+    std::vector<BitsetField> bitsetFields;
+    std::string enumType;
+    std::vector<EnumEntry> enumEntries;
+    ModifierInfo modifierInfo;
     std::vector<StructField> fields;
     std::string aliasTarget;
     ConceptInfo conceptInfo;
     PatternInfo patternInfo;
     std::vector<UnionMember> members;
-    std::vector<EnumEntry> enumEntries;
     std::vector<ClassField> classFields;
-    std::vector<ClassMethodInfo> classMethods;
     std::vector<std::string> friendClasses;
     std::vector<std::string> friendlyClasses;
     std::string baseClassName = "";
-    std::string namespace_path;
+    UserTypeKind kind;
+    bool has_vptr = false;
     bool is_abstract_class = false;
     bool is_final_class = false;
-    std::vector<GenericType> generics;
-    std::string baseFile = "";
 };
 struct Aer {
     StatementsNode* statements;
@@ -830,8 +838,8 @@ using Prs = std::variant<std::monostate, ParseResult, NumberNode, StringNode, Ch
                          VarAssignNode*, AssignExprNode*, StatementsNode*, IfNode*, BreakNode*, UnreachableNode*, SwitchNode*, MatchNode*, WhileNode*,
                          ForNode*, ContinueNode*, CallNode*, FuncDefNode*, CatchNode*, TryNode*, ReturnNode*, MultiReturnNode*, MultiVarDeclNode*,
                          ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*, QBoolNode, QIfNode*,
-                         QSwitchNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*, NullptrNode,
-                         TypeValueNode, DeferNode*, ModifierNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
+                         QSwitchNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*, NullptrNode, TypeValueNode, DeferNode*, ModifierNode*,
+                         TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
 class ParseResult {
   public:
     AnyNode node;

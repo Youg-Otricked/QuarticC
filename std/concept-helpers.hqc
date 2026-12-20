@@ -8,6 +8,11 @@
 namespace Exported {
 }
 namespace Concepts {
+    /// @name types_eq
+    /// @generics 
+    /// ~@param T Actual Type
+    /// ~@param V Expected Type
+    /// @summary Verifys if two types are equal at compile time.
     void types_eq<T, V>() {
         comptime if (T != V) {
             `compile_error("concept expected equal types (got ");
@@ -17,6 +22,11 @@ namespace Concepts {
             `compile_error(".)", true);
         }
     }
+    /// @name types_not_eq
+    /// @generics 
+    /// ~@param T Actual Type
+    /// ~@param V Inexpected Type
+    /// @summary Verifys if two types are inequal at compile time.
     void types_not_eq<T, V>() {
         comptime if (T == V) {
             `compile_error("concept expected differing types (expected ");

@@ -442,7 +442,6 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
     raw_file_contents[file] = text;
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::string>>> file_namespace_deps;
     std::unordered_map<std::string, std::unordered_set<std::string>> fileAccessibleNamespaces;
-    auto start = std::chrono::high_resolution_clock::now();
     try {
         while (!queue.empty()) {
             std::string current_file = queue.back();
@@ -807,7 +806,6 @@ Mer run(std::string file, std::string text, RunConfig config = {}) {
 
             std::string ll_file = config.compile_only ? base_name + ".ll" : dir + "temp_" + stem + ".ll";
             std::string obj_file = config.object_only ? base_name + ".o" : dir + "temp_" + stem + ".o";
-            auto end = std::chrono::high_resolution_clock::now();
             bool error_found = false;
             if (!diagnostics.empty() &&
                 std::ranges::any_of(diagnostics, [&](const Diagnostic& d) { return d.level != "Warning" && d.level != "Note"; })) {
