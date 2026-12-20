@@ -13,15 +13,15 @@ class Position {
   public:
     static constexpr uint32_t INVALID_FILE_ID = ~uint32_t(0);
     uint32_t file_id;
-    size_t index;
-    size_t line;
-    size_t column;
-    size_t length = 1;
+    uint32_t index;
+    uint32_t line;
+    uint32_t column;
+    uint32_t length = 1;
     Position();
     bool is_valid() const;
-    std::string string(size_t context = 2) const;
-    std::string arrow_string(size_t context = 2) const;
-    Position(uint32_t, size_t, size_t, size_t);
+    std::string string(uint32_t context = 2) const;
+    std::string arrow_string(uint32_t context = 2) const;
+    Position(uint32_t, uint32_t, uint32_t, uint32_t);
     void advance(char current_char);
     Position copy();
     bool operator==(const Position&) const = default;
@@ -55,7 +55,7 @@ static inline uint64_t getLineNoFromPos(const Position& pos) {
     auto opt = get_original_line_no(SourceManager::instance().get_file_name(pos.file_id), pos.file_id, pos.line);
     return opt.has_value() ? opt.value() + 1 : 0;
 }
-enum class TokenType {
+enum class TokenType : uint16_t {
     INT,
     LONG_DOUBLE,
     LONG_INT,
@@ -167,9 +167,9 @@ std::string get_token_name(TokenType tok);
 TokenType stringToTokenType(const std::string& str);
 class Token {
   public:
-    TokenType type;
-    std::string value;
     Position pos;
+    std::string value;
+    TokenType type;
     Token();
     Token(TokenType t, std::string val, Position p);
     bool operator==(const Token&) const = default;

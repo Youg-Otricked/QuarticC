@@ -482,7 +482,7 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
         this->advance();
         std::string modifier = "else";
         while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
-            if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "class") {
+            if (this->current_tok.type == TokenType::KEYWORD && (this->current_tok.value == "class" || this->current_tok.value == "bitset")) {
                 modifier = "class";
                 this->advance();
                 this->advance();
@@ -2410,7 +2410,7 @@ Prs Parser::atom() {
                                        TokenType::DOUBLE, TokenType::FLOAT,    TokenType::CHAR,       TokenType::ADDR_T,      TokenType::BOOL,
                                        TokenType::QBOOL,  TokenType::LONG_INT, TokenType::SHORT_INT,  TokenType::LONG_DOUBLE, TokenType::LESS,
                                        TokenType::MORE,   TokenType::BYTE,     TokenType::NIBBLE,     TokenType::AI64U_T,     TokenType::AI64_T,
-                                       TokenType::I32U_T, TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
+                                       TokenType::I32U_T, TokenType::I16U_T,   TokenType::AI128U_T,   TokenType::AI128_T})
                                       .contains(this->current_tok.type))) {
                                 this->index = oldId;
                                 property_name.value = oldName;
@@ -2536,7 +2536,7 @@ Prs Parser::atom() {
                                        TokenType::DOUBLE, TokenType::FLOAT,    TokenType::CHAR,       TokenType::ADDR_T,      TokenType::BOOL,
                                        TokenType::QBOOL,  TokenType::LONG_INT, TokenType::SHORT_INT,  TokenType::LONG_DOUBLE, TokenType::LESS,
                                        TokenType::MORE,   TokenType::BYTE,     TokenType::NIBBLE,     TokenType::AI64U_T,     TokenType::AI64_T,
-                                       TokenType::I32U_T, TokenType::I16U_T,      TokenType::AI128U_T,   TokenType::AI128_T})
+                                       TokenType::I32U_T, TokenType::I16U_T,   TokenType::AI128U_T,   TokenType::AI128_T})
                                       .contains(this->current_tok.type))) {
                                 this->index = oldId;
                                 property_name.value = oldName;
@@ -3624,7 +3624,7 @@ void Parser::parse_user_type(ParseResult& res) {
             if (this->current_tok.type == TokenType::KEYWORD &&
                 (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
                  this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
-                 this->current_tok.value == "enum")) {
+                 this->current_tok.value == "enum" || this->current_tok.value == "bitset")) {
                 parse_user_type(res);
                 if (res.error) return;
                 continue;
@@ -4147,6 +4147,186 @@ void Parser::parse_user_type(ParseResult& res) {
         this->current_generics = saved_generics;
         return;
     }
+    if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "bitset") {
+        this->advance();
+        if (this->current_tok.type != TokenType::IDENTIFIER) {
+            res.failure(new InvalidSyntaxError("QC-S086: Expected bitset name", this->current_tok.pos));
+            return;
+        }
+        auto saved_generics = this->current_generics;
+        Token bitset_name = this->current_tok;
+        this->advance();
+        if (this->current_tok.type != TokenType::COLON) {
+            res.failure(new InvalidSyntaxError("QC-S088: Expected : for bitset base type", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        std::string backingType = this->current_tok.value;
+        this->advance();
+        if (backingType.empty()) {
+            res.failure(new InvalidSyntaxError("QC-S088: Bitset requires a backing type", this->current_tok.pos));
+            return;
+        }
+        if (this->current_tok.type == TokenType::SEMICOLON) {
+            this->advance();
+            UserTypeInfo tempInfo;
+            tempInfo.kind = UserTypeKind::Bitset;
+            tempInfo.pos = bitset_name.pos;
+            tempInfo.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+            tempInfo.bitsetType = backingType;
+            std::string full_key = currentNamespace.empty() ? bitset_name.value : currentNamespace + "::" + bitset_name.value;
+            user_types[full_key] = tempInfo;
+            this->current_generics = saved_generics;
+            return;
+        }
+        if (this->current_tok.type != TokenType::LBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S003: Expected '{' after bitset name", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        UserTypeInfo dummy;
+        dummy.bitsetType = backingType;
+        dummy.kind = UserTypeKind::Bitset;
+        info.bitsetType = backingType;
+        info.kind = UserTypeKind::Bitset;
+        info.pos = bitset_name.pos;
+        info.baseFile = SourceManager::instance().get(this->current_tok.pos.file_id).filename;
+        std::string full_key = currentNamespace.empty() ? bitset_name.value : currentNamespace + "::" + bitset_name.value;
+        dummy.namespace_path = currentNamespace;
+        info.namespace_path = currentNamespace;
+        user_types[base_type_name(full_key)] = dummy;
+        namespaceStack.push_back(bitset_name.value);
+        std::string saved_current_namespace = currentNamespace;
+        if (currentNamespace.empty()) {
+            currentNamespace = bitset_name.value;
+        } else {
+            currentNamespace += "::" + bitset_name.value;
+        }
+        while (this->current_tok.type != TokenType::RBRACE && this->current_tok.type != TokenType::EOFT) {
+            if (this->current_tok.type == TokenType::KEYWORD &&
+                (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
+                 this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
+                 this->current_tok.value == "enum" || this->current_tok.value == "bitset")) {
+                parse_user_type(res);
+                if (res.error) return;
+                continue;
+            }
+            std::vector<Token> modifiers;
+            if (this->current_tok.type == TokenType::IDENTIFIER && user_types.find(this->current_tok.value) != user_types.end() &&
+                user_types[this->current_tok.value].kind == UserTypeKind::Modifier) {
+                modifiers.push_back(this->current_tok);
+                this->advance();
+            }
+            if (this->current_tok.type != TokenType::KEYWORD && this->current_tok.type != TokenType::IDENTIFIER &&
+                this->current_tok.type != TokenType::LPAREN) {
+                res.failure(new InvalidSyntaxError("QC-T004: Expected type in bitset body", this->current_tok.pos));
+                return;
+            }
+            std::vector<Token> type_list;
+            auto parse_one_type_into = [&](Token& out_tok) -> bool {
+                std::string field_type = parseTypeString();
+                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
+                return true;
+            };
+            {
+                Token t;
+                if (!parse_one_type_into(t)) return;
+                type_list.push_back(t);
+            }
+            while (this->current_tok.type == TokenType::COMMA) {
+                this->advance();
+                Token t;
+                if (!parse_one_type_into(t)) return;
+                type_list.push_back(t);
+            }
+            Token name_tok;
+            if (this->current_tok.type == TokenType::IDENTIFIER) {
+                name_tok = this->current_tok;
+                this->advance();
+            } else {
+                res.failure(new InvalidSyntaxError("QC-T005: Expected method or field name after type(s)", this->current_tok.pos));
+                return;
+            }
+            std::vector<GenericType> genericsM;
+            parseGenerics(genericsM, res);
+            if (res.error) return;
+            if (this->current_tok.type == TokenType::LPAREN) {
+                ClassMethodInfo mi;
+                mi.name_tok = name_tok;
+                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                if (std::holds_alternative<Error*>(m_pr)) return;
+                auto fn = std::get<FuncDefNode*>(m_pr);
+                mi.params.clear();
+                mi.params.reserve(fn->params.size());
+                for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
+                mi.return_types = fn->return_types;
+                mi.body = fn->body;
+                mi.generics = genericsM;
+                mi.is_constructor = false;
+                mi.is_header = fn->is_header;
+                info.classMethods.push_back(mi);
+                continue;
+            }
+            if (type_list.size() != 1) {
+                res.failure(new InvalidSyntaxError("QC-T006: Bitset fields cannot have multiple types", name_tok.pos));
+                return;
+            }
+            std::string field_type = type_list[0].value;
+            while (this->current_tok.type == TokenType::LBRACKET) {
+                this->advance();
+                field_type += "[";
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    field_type += this->current_tok.value;
+                    this->advance();
+                }
+                if (this->current_tok.type != TokenType::RBRACKET) {
+                    res.failure(new InvalidSyntaxError("QC-S061: Expected ']' after '[' in array", this->current_tok.pos));
+                    return;
+                }
+                field_type += "]";
+                this->advance();
+            }
+            std::string fieldSize = "";
+            if (this->current_tok.type == TokenType::COLON) {
+                this->advance();
+                fieldSize = this->current_tok.value;
+                this->advance();
+            }
+            AnyNode default_value = std::monostate{};
+            if (this->current_tok.type == TokenType::EQ) {
+                this->advance();
+                default_value = res.reg(this->text_unops());
+                if (res.error) return;
+            }
+            if (this->current_tok.type != TokenType::SEMICOLON) {
+                res.failure(new InvalidSyntaxError("QC-MS03: Expected ';' after field declaration", this->current_tok.pos));
+                return;
+            }
+            this->advance();
+            BitsetField cf;
+            cf.name = name_tok.value;
+            cf.type = field_type;
+            cf.defaultValue = default_value;
+            cf.size = fieldSize;
+            if (std::ranges::any_of(info.bitsetFields, [&name_tok](const BitsetField& thing) { return thing.name == name_tok.value; })) {
+                res.failure(new InvalidSyntaxError("QC-CS01: Duplicate field in bitset", this->current_tok.pos));
+                return;
+            }
+            info.bitsetFields.push_back(cf);
+        }
+        currentNamespace = saved_current_namespace;
+        namespaceStack.pop_back();
+        if (this->current_tok.type != TokenType::RBRACE) {
+            res.failure(new InvalidSyntaxError("QC-S098: Expected '}' at end of class", this->current_tok.pos));
+            return;
+        }
+        this->advance();
+        if (this->current_tok.type == TokenType::SEMICOLON) { this->advance(); }
+        full_key = currentNamespace.empty() ? bitset_name.value : currentNamespace + "::" + bitset_name.value;
+        user_types[base_type_name(full_key)] = info;
+        this->current_generics = saved_generics;
+        return;
+    }
     if (this->current_tok.type == TokenType::KEYWORD && this->current_tok.value == "union") {
         this->advance();
 
@@ -4189,7 +4369,7 @@ void Parser::parse_user_type(ParseResult& res) {
             if (this->current_tok.type == TokenType::KEYWORD &&
                 (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
                  this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
-                 this->current_tok.value == "enum")) {
+                 this->current_tok.value == "enum" || this->current_tok.value == "bitset")) {
                 parse_user_type(res);
                 if (res.error) return;
                 continue;
@@ -4298,7 +4478,7 @@ void Parser::parse_user_type(ParseResult& res) {
             if (this->current_tok.type == TokenType::KEYWORD &&
                 (this->current_tok.value == "class" || this->current_tok.value == "abstract" || this->current_tok.value == "final" ||
                  this->current_tok.value == "struct" || this->current_tok.value == "union" || this->current_tok.value == "type" ||
-                 this->current_tok.value == "enum")) {
+                 this->current_tok.value == "enum" || this->current_tok.value == "bitset")) {
                 parse_user_type(res);
                 if (res.error) return;
                 continue;
@@ -4412,7 +4592,8 @@ void Parser::parse_user_type(ParseResult& res) {
                    tt == TokenType::NIBBLE || tt == TokenType::FLOAT || tt == TokenType::DOUBLE || tt == TokenType::ADDR_T || tt == TokenType::BOOL ||
                    tt == TokenType::QBOOL || tt == TokenType::CHAR || tt == TokenType::LONG_INT || tt == TokenType::SHORT_INT ||
                    tt == TokenType::LONG_DOUBLE || tt == TokenType::BYTE || tt == TokenType::LPAREN || tt == TokenType::AI64U_T ||
-                   tt == TokenType::AI64_T || tt == TokenType::I32U_T || tt == TokenType::I16U_T || tt ==  TokenType::AI128U_T || tt == TokenType::AI128_T;
+                   tt == TokenType::AI64_T || tt == TokenType::I32U_T || tt == TokenType::I16U_T || tt == TokenType::AI128U_T ||
+                   tt == TokenType::AI128_T;
         };
         if (!is_type_or_literal_token(this->current_tok.type)) {
             res.failure(new InvalidSyntaxError("QC-S076: Expected type or literal in type alias", this->current_tok.pos));
@@ -4526,7 +4707,7 @@ void Parser::parse_user_type(ParseResult& res) {
                 can_auto = false;
                 this->advance();
             }
-            entries.push_back(EnumEntry{member_name.value, value, tags});
+            entries.push_back(EnumEntry{tags, member_name.value, value });
             if (this->current_tok.type != TokenType::SEMICOLON) {
                 res.failure(new InvalidSyntaxError("QC-S083: Expected ';' after enum member", this->current_tok.pos));
                 return;
@@ -4812,8 +4993,9 @@ Prs Parser::statement() {
 
         return res.success(new NamespaceNode(nsName.value, body, nsName.pos));
     }
-    if (tok.type == TokenType::KEYWORD && (tok.value == "class" || tok.value == "abstract" || tok.value == "final" || tok.value == "struct" ||
-                                           tok.value == "union" || tok.value == "type" || tok.value == "enum")) {
+    if (tok.type == TokenType::KEYWORD &&
+        (tok.value == "class" || tok.value == "abstract" || tok.value == "final" || tok.value == "struct" || tok.value == "union" ||
+         tok.value == "type" || tok.value == "enum" || this->current_tok.value == "bitset")) {
         parse_user_type(res);
         if (res.error) return res.to_prs();
         return res.success(std::monostate{});

@@ -394,6 +394,7 @@ class LLVMCompiler {
     static bool isIndirectType(const std::string& t) { return !t.empty() && (t.back() == '*' || t.back() == '&'); }
     void generateStruct(const std::string& mapKey, UserTypeInfo& info);
     void generateClass(const std::string& mapKey, UserTypeInfo& info);
+    void generateBitset(const std::string& mapKey, UserTypeInfo& info);
     llvm::DISubprogram* currentSubprogram = nullptr;
     llvm::DIBuilder* diBuilder = nullptr;
     llvm::DICompileUnit* compileUnit = nullptr;
@@ -583,6 +584,9 @@ class LLVMCompiler {
     std::unordered_map<std::string, llvm::StructType*> structTypes;
     std::unordered_map<std::string, llvm::StructType*> unionTypes;
     std::unordered_map<std::string, llvm::StructType*> classTypes;
+    std::unordered_map<std::string, std::pair<std::vector<BitsetField>, std::vector<llvm::Type*>>> bitsetTypes;
+    std::unordered_map<std::string, std::unordered_map<std::string, size_t>> bitsetFieldOffsets;
+    std::unordered_map<std::string, std::unordered_map<std::string, size_t>> bitsetFieldSizes;
     std::unordered_map<std::string, llvm::GlobalVariable*> vtables;
     std::unordered_map<std::string, std::unordered_map<std::string, int>> vtableSlotIndex;
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<llvm::Function*>>> classMethods;
@@ -1716,7 +1720,7 @@ class LLVMCompiler {
         return result;
     }
     llvm::Value* castValue(llvm::Value* rhs, llvm::Type* destTy, std::string lhsTypeString = "", std::string rhsTypeString = "",
-                           Position pos = Position(), bool allow_implicit_ctor = true) {
+                           Position pos = Position(), bool is_explicit = false, bool allow_implicit_ctor = true) {
         if (classTypes.count(lhsTypeString) || genericClasses.count(baseTypeName(lhsTypeString))) {
             if (rhs->getType()->isArrayTy()) {
                 llvm::Value* res = decayArrayToClass(rhs, lhsTypeString,
@@ -1769,7 +1773,7 @@ class LLVMCompiler {
                 }
             }
             if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
-                warn("implicit-extend", pos, "implicit extension in assignment", "QC-W012");
+                if (!is_explicit) warn("implicit-extend", pos, "implicit extension in assignment", "QC-W012");
                 rhs = builder->CreateFPExt(rhs, destTy, "f2d");
             } else if (destTy->isPointerTy() && srcTy->isIntegerTy() &&
                        (rhs == llvm::ConstantInt::get(srcTy, 1) || rhs == llvm::ConstantInt::get(srcTy, 0))) {
@@ -1804,23 +1808,27 @@ class LLVMCompiler {
                 }
                 rhs = newArr;
             } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
-                cg_error(pos, "cannot assign double to float (loses percision)", "QC-S149");
-                return nullptr;
+                if (!is_explicit) {
+                    cg_error(pos, "cannot assign double to float (loses percision)", "QC-S149");
+                    return nullptr;
+                } else {
+                    rhs = builder->CreateFPTrunc(rhs, destTy, "d2f");
+                }
             } else if (srcTy->isIntegerTy() && destTy->isIntegerTy()) {
                 unsigned srcBits = srcTy->getIntegerBitWidth();
                 unsigned destBits = destTy->getIntegerBitWidth();
                 if (srcBits > destBits) {
-                    warn("truncation", pos, "implicit truncation in assignment", "QC-W011");
+                    if (!is_explicit) warn("truncation", pos, "implicit truncation in assignment", "QC-W011");
                     rhs = builder->CreateTrunc(rhs, destTy, "trunc");
                 } else if (srcBits < destBits) {
-                    warn("implicit-extend", pos, "implicit extension in assignment", "QC-W012");
+                    if (!is_explicit) warn("implicit-extend", pos, "implicit extension in assignment", "QC-W012");
                     rhs = rhsUnsigned ? builder->CreateZExt(rhs, destTy, "zext") : builder->CreateSExt(rhs, destTy, "sext");
                 }
             } else if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
-                warn("implicit-int-float", pos, "implicit cast between integer and decimal type in assignment", "QC-W013");
+                if (!is_explicit) warn("implicit-int-float", pos, "implicit cast between integer and decimal type in assignment", "QC-W013");
                 rhs = lhsUnsigned ? builder->CreateFPToUI(rhs, destTy, "f2i") : builder->CreateFPToSI(rhs, destTy, "f2i");
             } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
-                warn("implicit-int-float", pos, "implicit cast between integer and decimal type in assignment", "QC-W013");
+                if (!is_explicit) warn("implicit-int-float", pos, "implicit cast between integer and decimal type in assignment", "QC-W013");
                 rhs = rhsUnsigned ? builder->CreateUIToFP(rhs, destTy, "i2f") : builder->CreateSIToFP(rhs, destTy, "i2f");
             } else if (allow_implicit_ctor && destTy->isStructTy()) {
                 auto* st = llvm::dyn_cast<llvm::StructType>(destTy);
@@ -2287,6 +2295,10 @@ class LLVMCompiler {
         }
         std::string typeName = resolveTypeName(getExpressionType(*prop.base), false);
         llvm::Type* sType = llvmTypeFor(typeName);
+        if (bitsetTypes.contains(resolveTypeName(getExpressionType(*prop.base, false), false))) {
+            cg_error(prop.getPos(), "cannot address bitfield fields", "QC-S301");
+            return nullptr;
+        }
         if (llvm::StructType* structType = llvm::dyn_cast<llvm::StructType>(sType); structType && structType->isLiteral()) {
             if (!std::all_of(propName.begin(), propName.end(), [](unsigned char c) -> bool { return std::isdigit(c); })) {
                 cg_error(get_pos(&prop), "tuple indicies must be a integer", "QC-TPL0");
@@ -2320,7 +2332,6 @@ class LLVMCompiler {
                 cg_error(prop.getPos(), "to extract a enum tag value in a property access, that tag case must have exactly 1 tag", "QC-PRPE");
                 return nullptr;
             }
-            llvm::Type* ty = llvmTypeFor(resolveTypeName(value[0]));
             return builder->CreateStructGEP(llvm::cast<llvm::StructType>(sType), baseAddr, 1, "enum_payload_ptr");
         }
         if (classTypes.count(typeName) || (genericClasses.count(baseTypeName(typeName)) && genericClasses[baseTypeName(typeName)])) {
@@ -4352,7 +4363,7 @@ class LLVMCompiler {
         std::string result = baseName + "<";
         for (size_t i = 0; i < params.size(); i++) {
             if (i != 0) result += ",";
-            result += params[i];
+            result += resolveTypeName(params[i], false);
         }
         return result + ">";
     }
@@ -5350,6 +5361,7 @@ class LLVMCompiler {
             if (genericEnums.count(fullName)) return finish(result);
             if (unionTypes.count(fullSavedName)) return finish(result);
             if (rawUnionTypes.count(fullSavedName)) return finish(result);
+            if (bitsetTypes.count(fullSavedName)) return finish(result);
             if (hasArrayType(fullSavedName)) return finish(result);
             if (current.empty()) break;
             size_t pos = current.rfind("::");
@@ -5369,6 +5381,7 @@ class LLVMCompiler {
             if (typeAliases.find(savedName) != typeAliases.end()) return finish(strip ? name : savedName);
             if (patternTypes.find(savedName) != patternTypes.end()) return finish(strip ? name : savedName);
             if (concepts.find(savedName) != concepts.end()) return finish(strip ? name : savedName);
+            if (bitsetTypes.find(savedName) != bitsetTypes.end()) return finish(strip ? name : savedName);
             if (genericConcepts.find(savedName) != genericConcepts.end()) return finish(strip ? name : savedName);
         }
         return finish(name);
