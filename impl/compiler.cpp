@@ -4037,9 +4037,9 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
             llvm::Value* orhs = emitExpr((*asn)->value);
             llvm::Value* rhs = orhs;
             if (!rhs) return nullptr;
-            rhs = castValue(rhs, llvmTypeFor(backingType), backingType, getExpressionType((*asn)->value, false));
-            value_mask = castValue(value_mask, llvmTypeFor(backingType), backingType, type);
-            shifted_mask = castValue(shifted_mask, llvmTypeFor(backingType), backingType, type);
+            rhs = castValue(rhs, llvmTypeFor(backingType), backingType, getExpressionType((*asn)->value, false), get_pos(*asn), true);
+            value_mask = castValue(value_mask, llvmTypeFor(backingType), backingType, type, get_pos(*asn), true);
+            shifted_mask = castValue(shifted_mask, llvmTypeFor(backingType), backingType, type, get_pos(*asn), true);
             rhs = builder->CreateAnd(rhs, value_mask);
             rhs = builder->CreateShl(rhs, llvm::ConstantInt::get(llvmTypeFor(backingType), bitOffset));
             llvm::Value* lhs = builder->CreateLoad(llvmTypeFor(backingType), alloc);
@@ -4724,7 +4724,8 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
             unsigned width = 0;
             bool found = false;
             for (const BitsetField& f : bsInfo.bitsetFields) {
-                unsigned w = f.size.empty() ? module->getDataLayout().getTypeSizeInBits(llvmTypeFor(f.type)) : static_cast<unsigned>(std::stoul(f.size));
+                unsigned w = f.size.empty() ? module->getDataLayout().getTypeSizeInBits(llvmTypeFor(f.type))
+                                            : static_cast<unsigned>(std::stoul(f.size));
                 if (f.name == fieldName) {
                     width = w;
                     found = true;
@@ -6916,7 +6917,7 @@ llvm::Value* LLVMCompiler::emitPropAcc(PropertyAccessNode* const* propAccess) {
             llvm::Value* truncBits = builder->CreateTrunc(baseVal, intEquivTy);
             return builder->CreateBitCast(truncBits, llvmTy);
         }
-        return castValue(baseVal, llvmTy, fieldType, resolveTypeName(userTypes.at(baseTypeName(fullType)).bitsetType, false));
+        return castValue(baseVal, llvmTy, fieldType, resolveTypeName(userTypes.at(baseTypeName(fullType)).bitsetType, false), get_pos(*propAccess), true);
     }
     if (auto structTy = llvm::dyn_cast<llvm::StructType>(baseTy)) {
         if (structTy->isLiteral()) {
