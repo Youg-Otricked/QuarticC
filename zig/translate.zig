@@ -251,6 +251,7 @@ fn translate_stmt(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.
         .simple_var_decl, .global_var_decl, .local_var_decl, .aligned_var_decl => try translate_var_decl(t, node, out_text),
         .block, .block_semicolon, .block_two, .block_two_semicolon => return translate_block(t, node, out_text),
         .@"if", .if_simple => return translate_if(t, node, out_text),
+        .@"while", .while_simple => return translate_while(t, node, out_text),
         else => {
             try out.print(t.allocator, "{s};\n", .{(try translate_expr(t, node, null)).text});
         },
@@ -1501,11 +1502,77 @@ fn translate_comptime(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*
     _ = node;
     @panic("TODO");
 }
-fn translate_while(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
+fn translate_while_expression(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     _ = if (out_text != null) out_text.? else t.out;
-    _ = node;
+    _ = t.tree.fullWhile(node);
     @panic("TODO");
-}
+} // handle labels, handle it
+fn translate_while(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
+    var out = if (out_text != null) out_text.? else t.out;
+    const full_while = t.tree.fullWhile(node) orelse return t.fail(node, "expected while node", .{});
+    if (full_while.inline_token != null or full_while.label_token != null) return t.fail(node, "inline and labeled while loops are not supported", .{});
+    if (full_while.error_token) |err| {
+        const err_name = t.tree.tokenSlice(err);
+        var else_buf: std.ArrayList(u8) = .empty;
+        if (full_while.ast.else_expr.unwrap()) |else_expr| {
+            try translate_stmt(t, else_expr, &else_buf);
+        }
+        if (full_while.payload_token) |tok| {
+            const name = t.tree.tokenSlice(tok);
+            const payload_ty = try inferExprType(t, full_while.ast.cond_expr, null) orelse return t.fail(node, "cannot unwrap if expr: cannot find condition type", .{});
+            const inner_payload_ty = t.error_union_ok_types.get(payload_ty) orelse return t.fail(node, "unknown error union {s}", .{payload_ty});
+            try out.print(t.allocator, "for ({s} {s}; ({s} = ({s}) catch ({s}) {{ {s}; break; }}, true); {s}) ", .{
+                inner_payload_ty,
+                name,
+                name,
+                (try translate_expr(t, full_while.ast.cond_expr, null)).text,
+                err_name,
+                else_buf.items,
+                if (full_while.ast.cont_expr.unwrap()) |cont| (try translate_expr(t, cont, null)).text else "",
+            });
+        } else {
+            try out.print(t.allocator, "for (; (({s}) catch ({s}) {{ {s}; break; }}, true); {s}) ", .{
+                (try translate_expr(t, full_while.ast.cond_expr, null)).text,
+                err_name,
+                else_buf.items,
+                if (full_while.ast.cont_expr.unwrap()) |cont| (try translate_expr(t, cont, null)).text else "",
+            });
+        }
+        try translate_stmt(t, full_while.ast.then_expr, out_text);
+    } else if (full_while.payload_token) |tok| {
+        const name = t.tree.tokenSlice(tok);
+        const raw_ty = try inferExprType(t, full_while.ast.cond_expr, null) orelse return t.fail(node, "cannot unwrap while expr: cannot find condition type", .{});
+        const start = std.mem.indexOfScalar(u8, raw_ty, '<') orelse return t.fail(node, "cannot unwrap while expr: cannot find condition type", .{});
+        const end = std.mem.lastIndexOfScalar(u8, raw_ty, '>') orelse return t.fail(node, "cannot unwrap while expr: cannot find condition type", .{});
+        if (start + 1 > end) return t.fail(node, "invalid generic payload type", .{});
+        const inner_payload_ty = raw_ty[start + 1 .. end];
+        var else_suffix: []const u8 = "";
+        if (full_while.ast.else_expr.unwrap()) |else_expr| {
+            var else_buf: std.ArrayList(u8) = .empty;
+            try translate_stmt(t, else_expr, &else_buf);
+            else_suffix = try std.fmt.allocPrint(t.allocator, " || ({{ {s}; false; }})", .{else_buf.items});
+        }
+        try out.print(t.allocator, "for ({s} {s}; ({s}).safeGet({s}){s}; {s})", .{
+            inner_payload_ty,
+            name,
+            (try translate_expr(t, full_while.ast.cond_expr, null)).text,
+            name,
+            else_suffix,
+            if (full_while.ast.cont_expr.unwrap()) |cont| (try translate_expr(t, cont, null)).text else "",
+        });
+        try translate_stmt(t, full_while.ast.then_expr, out_text);
+    } else {
+        var else_suffix: []const u8 = "";
+        if (full_while.ast.else_expr.unwrap()) |else_expr| {
+            var else_buf: std.ArrayList(u8) = .empty;
+            try translate_stmt(t, else_expr, &else_buf);
+            else_suffix = try std.fmt.allocPrint(t.allocator, " || ({{ {s}; false; }})", .{else_buf.items});
+        }
+        try out.print(t.allocator, "for (; ({s}){s}; {s}) ", .{ (try translate_expr(t, full_while.ast.cond_expr, null)).text, else_suffix, if (full_while.ast.cont_expr.unwrap()) |cont| (try translate_expr(t, cont, null)).text else "" });
+        try translate_stmt(t, full_while.ast.then_expr, out_text);
+    }
+    try out.print(t.allocator, "\n", .{});
+} // handle labels
 fn translate_for(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?*std.ArrayList(u8)) anyerror!void {
     _ = if (out_text != null) out_text.? else t.out;
     _ = node;
@@ -1549,18 +1616,6 @@ fn translate_test_decl(t: *Translator, node: std.zig.Ast.Node.Index, out_text: ?
     @panic("TODO");
 }
 fn translate_label_block_expr(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]const u8) anyerror![]const u8 {
-    _ = t;
-    _ = node;
-    _ = expected;
-    @panic("TODO");
-}
-fn translate_struct_init_dot(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]const u8) anyerror![]const u8 {
-    _ = t;
-    _ = node;
-    _ = expected;
-    @panic("TODO");
-}
-fn translate_array_init_dot(t: *Translator, node: std.zig.Ast.Node.Index, expected: ?[]const u8) anyerror![]const u8 {
     _ = t;
     _ = node;
     _ = expected;
