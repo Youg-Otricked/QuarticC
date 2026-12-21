@@ -3947,53 +3947,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 bool lhs_is_u = is_unsigned_type(lhsTypeStr);
                 if (!destTy) return nullptr;
                 llvm::Type* srcTy = rhsVal->getType();
-                if (srcTy != destTy) {
-                    if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
-                        rhsVal = builder->CreateFPExt(rhsVal, destTy, "f2d");
-                    } else if (srcTy->isIntegerTy() && destTy->isIntegerTy()) {
-                        unsigned srcBits = srcTy->getIntegerBitWidth();
-                        unsigned destBits = destTy->getIntegerBitWidth();
-                        if (srcBits < destBits) {
-                            warn("implicit-extend", get_pos(*asn), "implicit extension in assignment", "QC-W012");
-                            rhsVal = lhs_is_u ? builder->CreateZExt(rhsVal, destTy, "zext") : builder->CreateSExt(rhsVal, destTy, "sext");
-                            srcTy = destTy;
-                        } else if (srcBits > destBits) {
-                            warn("truncation", get_pos(*asn), "implicit truncation in assignment", "QC-W011");
-                            rhsVal = builder->CreateTrunc(rhsVal, destTy, "trunc");
-                            srcTy = destTy;
-                        }
-                    } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
-                        warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                        rhsVal = lhs_is_u ? builder->CreateUIToFP(rhsVal, destTy, "i2f") : builder->CreateSIToFP(rhsVal, destTy, "i2f");
-                    } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
-                        cg_error((*asn)->op_tok.pos, "cannot narrow double to float (loses precision)", "QC-S157");
-                        return nullptr;
-                    } else if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
-                        cg_error((*asn)->op_tok.pos,
-                                 "cannot convert floating point to integer (loses "
-                                 "precision)",
-                                 "QC-S158");
-                        return nullptr;
-                    } else if (srcTy->isPointerTy() && !destTy->isPointerTy()) {
-                        if (lhsTypeStr.ends_with("&")) {
-                            rhsVal = builder->CreateLoad(destTy, rhsVal, "ref_peel");
-                            srcTy = rhsVal->getType();
-                        }
-                    } else if (llvm::StructType* sTy = llvm::dyn_cast<llvm::StructType>(destTy);
-                               sTy != nullptr && sTy->hasName() && classTypes.find(sTy->getName().str()) != classTypes.end()) {
-
-                    } else if (srcTy->isPointerTy() && destTy->isPointerTy()) {
-                        if (lhsTypeStr == "void*" || rhsType.ends_with("*") || lhsTypeStr == "@nullptr" || rhsType == "@nullptr") {
-                        } else if (lhsTypeStr == rhsType) {
-                        } else {
-                            cg_error((*asn)->op_tok.pos, "type mismatch in assignment", "QC-T037");
-                            return nullptr;
-                        }
-                    } else {
-                        cg_error((*asn)->op_tok.pos, "type mismatch in assignment", "QC-T037");
-                        return nullptr;
-                    }
-                }
+                if (srcTy != destTy) { rhsVal = castValue(rhsVal, destTy, lhsTypeStr, rhsType, get_pos((*asn)->value)); }
                 builder->CreateStore(rhsVal, alloc);
             }
             return nullptr;
@@ -4337,52 +4291,8 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
         }
     } else {
         if (srcTy != destTy) {
-            if (srcTy->isFloatTy() && destTy->isDoubleTy()) {
-                rhsVal = builder->CreateFPExt(rhsVal, destTy, "f2d");
-            } else if (srcTy->isIntegerTy() && destTy->isIntegerTy()) {
-                unsigned srcBits = srcTy->getIntegerBitWidth();
-                unsigned destBits = destTy->getIntegerBitWidth();
-
-                if (srcBits < destBits) {
-                    warn("implicit-extend", get_pos(*asn), "implicit extension in assignment", "QC-W012");
-                    rhsVal = isUnsigned ? builder->CreateZExt(rhsVal, destTy, "zext") : builder->CreateSExt(rhsVal, destTy, "sext");
-                    srcTy = destTy;
-                } else if (srcBits > destBits) {
-                    warn("truncation", get_pos(*asn), "implicit truncation in assignment", "QC-W011");
-                    rhsVal = builder->CreateTrunc(rhsVal, destTy, "trunc");
-                    srcTy = destTy;
-                }
-            } else if (srcTy->isIntegerTy() && destTy->isFloatingPointTy()) {
-                warn("implicit-int-float", get_pos(*asn), "implicit cast between integer and decimal type in assignment", "QC-W013");
-                rhsVal = is_unsigned_type(rhsType) ? builder->CreateUIToFP(rhsVal, destTy, "i2f") : builder->CreateSIToFP(rhsVal, destTy, "i2f");
-            } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
-                cg_error((*asn)->op_tok.pos, "cannot narrow double to float (loses precision)", "QC-S157");
-                return nullptr;
-            } else if (srcTy->isFloatingPointTy() && destTy->isIntegerTy()) {
-                cg_error((*asn)->op_tok.pos,
-                         "cannot convert floating point to integer (loses "
-                         "precision)",
-                         "QC-S158");
-                return nullptr;
-            } else if (srcTy->isPointerTy() && !destTy->isPointerTy()) {
-                if (lhsTypeStr.ends_with("&")) {
-                    rhsVal = builder->CreateLoad(destTy, rhsVal, "ref_peel");
-                    srcTy = rhsVal->getType();
-                }
-            } else if (llvm::StructType* sTy = llvm::dyn_cast<llvm::StructType>(destTy);
-                       sTy != nullptr && sTy->hasName() && classTypes.find(sTy->getName().str()) != classTypes.end()) {
-
-            } else if (srcTy->isPointerTy() && destTy->isPointerTy()) {
-                if (lhsTypeStr == "void*" || rhsType.ends_with("*") || lhsTypeStr == "@nullptr" || rhsType == "@nullptr") {
-                } else if (lhsTypeStr == rhsType) {
-                } else {
-                    cg_error((*asn)->op_tok.pos, "type mismatch in assignment", "QC-T037");
-                    return nullptr;
-                }
-            } else {
-                cg_error((*asn)->op_tok.pos, "type mismatch in assignment", "QC-T037");
-                return nullptr;
-            }
+            srcTy = destTy;
+            if (!(rhsVal = castValue(rhsVal, destTy, lhsTypeStr, rhsType, get_pos((*asn)->value)))) { return nullptr; }
         }
     }
     bool isFloatTy = destTy->isFloatingPointTy();
@@ -6917,7 +6827,8 @@ llvm::Value* LLVMCompiler::emitPropAcc(PropertyAccessNode* const* propAccess) {
             llvm::Value* truncBits = builder->CreateTrunc(baseVal, intEquivTy);
             return builder->CreateBitCast(truncBits, llvmTy);
         }
-        return castValue(baseVal, llvmTy, fieldType, resolveTypeName(userTypes.at(baseTypeName(fullType)).bitsetType, false), get_pos(*propAccess), true);
+        return castValue(baseVal, llvmTy, fieldType, resolveTypeName(userTypes.at(baseTypeName(fullType)).bitsetType, false), get_pos(*propAccess),
+                         true);
     }
     if (auto structTy = llvm::dyn_cast<llvm::StructType>(baseTy)) {
         if (structTy->isLiteral()) {
