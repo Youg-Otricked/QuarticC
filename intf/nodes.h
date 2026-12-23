@@ -752,18 +752,11 @@ class MapLiteralNode {
 class ArrayAccessNode {
   public:
     AnyNode base;
-    std::vector<AnyNode> indices;
+    AnyNode indice;
     Position getPos() { return get_pos(base); }
-    ArrayAccessNode(AnyNode base_node, std::vector<AnyNode> idxs) : base(base_node), indices(idxs) {}
-
+    ArrayAccessNode(AnyNode base_node, AnyNode idx) : base(base_node), indice(idx) {}
     std::string print() {
-        std::string s = printAny(base) + "[";
-        for (size_t i = 0; i < indices.size(); ++i) {
-            s += printAny(indices[i]);
-            if (i != indices.size() - 1) s += ", ";
-        }
-        s += "]";
-        return s;
+        return printAny(base) + "[" + printAny(indice) + "]";
     }
 };
 class MethodCallNode {

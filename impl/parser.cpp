@@ -2066,25 +2066,16 @@ Prs Parser::atom() {
             base = res.reg(this->call(base));
             if (res.error) return res.to_prs();
         }
-
-        if (this->current_tok.type == TokenType::LBRACKET) {
-            std::vector<AnyNode> indices;
-
-            while (this->current_tok.type == TokenType::LBRACKET) {
-                this->advance();
-                AnyNode index = res.reg(this->text_unops());
-                if (res.error) return res.to_prs();
-
-                if (this->current_tok.type != TokenType::RBRACKET) {
-                    res.failure(new InvalidSyntaxError("QC-S049: Expected ']'", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                this->advance();
-
-                indices.push_back(index);
+        while (this->current_tok.type == TokenType::LBRACKET) {
+            this->advance();
+            AnyNode index = res.reg(this->text_unops());
+            if (res.error) return res.to_prs();
+            if (this->current_tok.type != TokenType::RBRACKET) {
+                res.failure(new InvalidSyntaxError("QC-S049: Expected ']'", this->current_tok.pos));
+                return res.to_prs();
             }
-
-            base = new ArrayAccessNode(base, indices);
+            this->advance();
+            base = new ArrayAccessNode(base, index);
         }
         while (this->current_tok.type == TokenType::DOT || this->current_tok.type == TokenType::ARROW) {
 
@@ -2324,19 +2315,15 @@ Prs Parser::atom() {
                     base = new PropertyAccessNode(base, property_name);
                 }
                 while (this->current_tok.type == TokenType::LBRACKET) {
-                    std::vector<AnyNode> indices;
-                    while (this->current_tok.type == TokenType::LBRACKET) {
-                        this->advance();
-                        AnyNode index = res.reg(this->text_unops());
-                        if (res.error) return res.to_prs();
-                        if (this->current_tok.type != TokenType::RBRACKET) {
-                            res.failure(new InvalidSyntaxError("QC-S049: Expected ']'", this->current_tok.pos));
-                            return res.to_prs();
-                        }
-                        this->advance();
-                        indices.push_back(index);
+                    this->advance();
+                    AnyNode index = res.reg(this->text_unops());
+                    if (res.error) return res.to_prs();
+                    if (this->current_tok.type != TokenType::RBRACKET) {
+                        res.failure(new InvalidSyntaxError("QC-S049: Expected ']'", this->current_tok.pos));
+                        return res.to_prs();
                     }
-                    base = new ArrayAccessNode(base, indices);
+                    this->advance();
+                    base = new ArrayAccessNode(base, index);
                 }
             }
         }
@@ -2350,7 +2337,6 @@ Prs Parser::atom() {
             if (this->current_tok.type == TokenType::LPAREN) {
                 base = res.reg(this->call(base));
             } else if (this->current_tok.type == TokenType::LBRACKET) {
-                std::vector<AnyNode> indices;
                 while (this->current_tok.type == TokenType::LBRACKET) {
                     this->advance();
                     AnyNode index = res.reg(this->text_unops());
@@ -2360,9 +2346,8 @@ Prs Parser::atom() {
                         return res.to_prs();
                     }
                     this->advance();
-                    indices.push_back(index);
+                    base = new ArrayAccessNode(base, index);
                 }
-                base = new ArrayAccessNode(base, indices);
             } else if (this->current_tok.type == TokenType::DOT || this->current_tok.type == TokenType::ARROW) {
                 if (this->current_tok.type == TokenType::ARROW) {
                     this->advance();
@@ -2611,19 +2596,15 @@ Prs Parser::atom() {
                     }
 
                     while (this->current_tok.type == TokenType::LBRACKET) {
-                        std::vector<AnyNode> indices;
-                        while (this->current_tok.type == TokenType::LBRACKET) {
-                            this->advance();
-                            AnyNode index = res.reg(this->text_unops());
-                            if (res.error) return res.to_prs();
-                            if (this->current_tok.type != TokenType::RBRACKET) {
-                                res.failure(new InvalidSyntaxError("QC-S049: Expected ']'", this->current_tok.pos));
-                                return res.to_prs();
-                            }
-                            this->advance();
-                            indices.push_back(index);
+                        this->advance();
+                        AnyNode index = res.reg(this->text_unops());
+                        if (res.error) return res.to_prs();
+                        if (this->current_tok.type != TokenType::RBRACKET) {
+                            res.failure(new InvalidSyntaxError("QC-S049: Expected ']'", this->current_tok.pos));
+                            return res.to_prs();
                         }
-                        base = new ArrayAccessNode(base, indices);
+                        this->advance();
+                        base = new ArrayAccessNode(base, index);
                     }
                 }
             } else if (this->current_tok.type == TokenType::INCREMENT || this->current_tok.type == TokenType::DECREMENT) {
@@ -2722,7 +2703,6 @@ Prs Parser::atom() {
                     continue;
                 }
                 if (this->current_tok.type == TokenType::LBRACKET) {
-                    std::vector<AnyNode> indices;
                     while (this->current_tok.type == TokenType::LBRACKET) {
                         this->advance();
                         AnyNode index = res.reg(this->text_unops());
@@ -2732,9 +2712,8 @@ Prs Parser::atom() {
                             return res.to_prs();
                         }
                         this->advance();
-                        indices.push_back(index);
+                        base = new ArrayAccessNode(base, index);
                     }
-                    base = new ArrayAccessNode(base, indices);
                     continue;
                 }
                 if (this->current_tok.type == TokenType::ARROW) {
@@ -4707,7 +4686,7 @@ void Parser::parse_user_type(ParseResult& res) {
                 can_auto = false;
                 this->advance();
             }
-            entries.push_back(EnumEntry{tags, member_name.value, value });
+            entries.push_back(EnumEntry{tags, member_name.value, value});
             if (this->current_tok.type != TokenType::SEMICOLON) {
                 res.failure(new InvalidSyntaxError("QC-S083: Expected ';' after enum member", this->current_tok.pos));
                 return;

@@ -1763,7 +1763,11 @@ class LLVMCompiler {
                 }
             }
         }
-        if (srcTy != destTy) {
+        if (destTy->isIntegerTy() && isEnumType(rhs->getType())) {
+            rhs = builder->CreateExtractValue(rhs, 0);
+            srcTy = rhs->getType();
+        }
+        if (srcTy != destTy) { // handle int-to-enum casts
             if (srcTy->isPointerTy() && !destTy->isPointerTy() && rhsTypeString.ends_with("&")) {
                 rhsTypeString.pop_back();
                 llvm::Type* newbase = llvmTypeFor(rhsTypeString);
@@ -2457,7 +2461,7 @@ class LLVMCompiler {
                 ptrTy.pop_back();
                 llvm::Value* base = emitExpr((*arrAcc)->base);
                 if (!base) return nullptr;
-                llvm::Value* idx = emitExpr((*arrAcc)->indices[0]);
+                llvm::Value* idx = emitExpr((*arrAcc)->indice);
                 if (!idx) return nullptr;
                 llvm::Type* ty = llvmTypeFor(ptrTy);
                 if (!ty) return nullptr;
@@ -2465,7 +2469,7 @@ class LLVMCompiler {
             }
             if (ptrTy.ends_with("[]")) {
                 llvm::Value* slot = emitLValue((*arrAcc)->base);
-                llvm::Value* index = emitExpr((*arrAcc)->indices[0]);
+                llvm::Value* index = emitExpr((*arrAcc)->indice);
                 if (!slot || !index) return nullptr;
                 std::string elementName = ptrTy.substr(0, ptrTy.size() - 2);
                 llvm::Type* elementTy = llvmTypeFor(elementName);
@@ -2478,7 +2482,7 @@ class LLVMCompiler {
             }
             if (ptrTy.ends_with("]")) {
                 llvm::Value* base = emitLValue((*arrAcc)->base);
-                llvm::Value* index = emitExpr((*arrAcc)->indices[0]);
+                llvm::Value* index = emitExpr((*arrAcc)->indice);
                 if (!base) { return nullptr; }
                 llvm::Type* arrayTy = llvmTypeFor(ptrTy);
                 if (!arrayTy->isArrayTy()) {
@@ -2490,9 +2494,9 @@ class LLVMCompiler {
             }
             if (genericiseOrFindClass(ptrTy)) {
                 llvm::Value* obj = emitLValue((*arrAcc)->base, true);
-                llvm::Value* idx = emitExpr((*arrAcc)->indices[0]);
+                llvm::Value* idx = emitExpr((*arrAcc)->indice);
                 return emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx},
-                                               {resolveTypeName(getExpressionType((*arrAcc)->indices[0], false), false)});
+                                               {resolveTypeName(getExpressionType((*arrAcc)->indice, false), false)});
             }
             if (fallback) return emitExpr(node);
         }
