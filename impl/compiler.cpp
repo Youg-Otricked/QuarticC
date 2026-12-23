@@ -3951,6 +3951,7 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 if (!destTy) return nullptr;
                 llvm::Type* srcTy = rhsVal->getType();
                 if (srcTy != destTy) { rhsVal = castValue(rhsVal, destTy, lhsTypeStr, rhsType, get_pos((*asn)->value)); }
+                if (!rhsVal) return nullptr;
                 builder->CreateStore(rhsVal, alloc);
             }
             return nullptr;
@@ -6663,31 +6664,29 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
         } else if (arrTy->isArrayTy()) {
             llvm::Value* indexVal = emitExpr(arrAcc->indice);
             if (!indexVal) return nullptr;
-            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {indexVal}, "arr_elem_ptr");
+            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {builder->getInt32(0), builder->getInt32(0), indexVal},
+                                                              "arr_elem_ptr");
             llvm::Type* elemTy = arrTy->getArrayElementType();
             return builder->CreateLoad(elemTy, elemPtr, resolveVolatileVar(name), "arr_elem");
         }
     }
-    llvm::Value* base;
-    llvm::Value* val = emitExpr(arrAcc->base);
-    llvm::Type* elemTy;
-    if (!val) {
-        cg_error(get_pos(arrAcc->base), "failed to emit base of array access", "QC-S243");
-        return nullptr;
-    }
-    if (val->getType()->isArrayTy()) {
-        base = emitLValue(arrAcc->base);
-        elemTy = llvm::cast<llvm::ArrayType>(val->getType())->getElementType();
+    if (llvm::Type* ty = llvmTypeFor(getExpressionType(arrAcc->base, false)); ty && ty->isArrayTy()) {
+        llvm::Value* base = emitLValue(arrAcc->base);
+        llvm::Type* elemTy = llvm::cast<llvm::ArrayType>(ty)->getElementType();
         if (!elemTy) {
             cg_error(get_pos(arrAcc), "cannot determine element type for array access", "QC-T051");
             return nullptr;
         }
         llvm::Value* idx = emitExpr(arrAcc->indice);
-        llvm::Value* elemPtr = builder->CreateInBoundsGEP(val->getType(), base, {builder->getInt32(0), idx}, "arr_elem_ptr");
+        llvm::Value* elemPtr = builder->CreateInBoundsGEP(ty, base, {builder->getInt32(0), idx}, "arr_elem_ptr");
         return builder->CreateLoad(elemTy, elemPtr, "arr_elem");
     } else {
-        base = val;
-        elemTy = llvmTypeFor(ptrTy.ends_with("*") ? ptrTy.substr(0, ptrTy.size() - 1) : ptrTy.substr(0, ptrTy.size() - 2));
+        llvm::Value* base = emitExpr(arrAcc->base);
+        if (!base) {
+            cg_error(get_pos(arrAcc->base), "failed to emit base of array access", "QC-S243");
+            return nullptr;
+        }
+        llvm::Type* elemTy = llvmTypeFor(ptrTy.ends_with("*") ? ptrTy.substr(0, ptrTy.size() - 1) : ptrTy.substr(0, ptrTy.size() - 2));
         if (!elemTy) {
             cg_error(get_pos(arrAcc), "cannot determine element type for array access", "QC-T051");
             return nullptr;

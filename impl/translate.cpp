@@ -416,7 +416,7 @@ void Translator::onLiteral(CXCursor c) {
                 }
             }
             if (suffix)
-                result_file += "0o" + lit.substr(1);
+                result_file += "0o" + lit.substr(1) + "i";
             else
                 result_file += lit;
         } else
@@ -935,7 +935,7 @@ std::string fixLit(std::string lit) {
                 break;
             }
         }
-        if (suffix) { return "0o" + lit.substr(1); }
+        if (suffix) { return "0o" + lit.substr(1) + "i"; }
     }
     return lit;
 }

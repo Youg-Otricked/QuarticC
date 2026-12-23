@@ -63,7 +63,7 @@ Token Lexer::make_number() {
             this->advance();
         }
         size_t val = std::stoull(num, nullptr, 16);
-        if (this->current_char == 'l') {
+        if (this->current_char == 'l' || this->current_char == 'L') {
             this->advance();
             if (this->current_char == 'l' || this->current_char == 'L') {
                 this->advance();
@@ -132,7 +132,7 @@ Token Lexer::make_number() {
             this->advance();
         }
         size_t val = std::stoull(num, nullptr, 8);
-        if (this->current_char == 'l') {
+        if (this->current_char == 'l' || this->current_char == 'L') {
             this->advance();
             if (this->current_char == 'l' || this->current_char == 'L') {
                 this->advance();
@@ -212,7 +212,7 @@ Token Lexer::make_number() {
             this->advance();
         }
         size_t val = std::stoull(num, nullptr, 2);
-        if (this->current_char == 'l') {
+        if (this->current_char == 'l' || this->current_char == 'L') {
             this->advance();
             if (this->current_char == 'l' || this->current_char == 'L') {
                 this->advance();
