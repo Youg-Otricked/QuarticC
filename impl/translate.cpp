@@ -403,8 +403,24 @@ void Translator::onLiteral(CXCursor c) {
     clang_tokenize(tu, range, &tokens, &numTokens);
     if (numTokens > 0) {
         CXString tokenSpelling = clang_getTokenSpelling(tu, tokens[0]);
-        result_file += clang_getCString(tokenSpelling);
-        clang_disposeString(tokenSpelling);
+        std::string lit = str(tokenSpelling);
+        if (lit.size() >= 2 && lit[0] == '0' && lit[1] >= '0' && lit[1] <= '7') {
+            size_t i = 1;
+            while (i < lit.size() && ((lit[i] >= '0' && lit[i] <= '7') || lit[i] == '\'')) { i++; }
+            bool suffix = true;
+            for (size_t j = i; j < lit.size(); ++j) {
+                char ch = lit[j];
+                if (ch != 'u' && ch != 'U' && ch != 'l' && ch != 'L') {
+                    suffix = false;
+                    break;
+                }
+            }
+            if (suffix)
+                result_file += "0o" + lit.substr(1);
+            else
+                result_file += lit;
+        } else
+            result_file += lit;
     }
     clang_disposeTokens(tu, tokens, numTokens);
 }
@@ -907,7 +923,22 @@ void Translator::onVar(CXCursor c) {
     if (is_extern) result_file += ":foreign\n";
     clang_disposeString(name);
 }
-
+std::string fixLit(std::string lit) {
+    if (lit.size() >= 2 && lit[0] == '0' && lit[1] >= '0' && lit[1] <= '7') {
+        size_t i = 1;
+        while (i < lit.size() && ((lit[i] >= '0' && lit[i] <= '7') || lit[i] == '\'')) { i++; }
+        bool suffix = true;
+        for (size_t j = i; j < lit.size(); ++j) {
+            char ch = lit[j];
+            if (ch != 'u' && ch != 'U' && ch != 'l' && ch != 'L') {
+                suffix = false;
+                break;
+            }
+        }
+        if (suffix) { return "0o" + lit.substr(1); }
+    }
+    return lit;
+}
 void Translator::onMacro(CXCursor c) {
     std::string name = str(clang_getCursorSpelling(c));
     if (macro_values.count(name)) return;
@@ -935,6 +966,7 @@ void Translator::onMacro(CXCursor c) {
         }
         return true;
     };
+    std::vector<std::string> casts;
     for (bool changed = true; changed;) {
         changed = false;
         if (outerParens()) {
@@ -944,6 +976,7 @@ void Translator::onMacro(CXCursor c) {
             k.pop_back();
             changed = true;
         } else if (t.size() >= 4 && t[0] == "(" && t[2] == ")" && k[1] == CXToken_Identifier) {
+            casts.push_back(t[1]); // moved here
             t.erase(t.begin(), t.begin() + 3);
             k.erase(k.begin(), k.begin() + 3);
             changed = true;
@@ -951,9 +984,9 @@ void Translator::onMacro(CXCursor c) {
     }
     std::string value;
     if (t.size() == 1 && k[0] == CXToken_Literal)
-        value = t[0];
+        value = fixLit(t[0]);
     else if (t.size() == 2 && t[0] == "-" && k[1] == CXToken_Literal)
-        value = "-" + t[1];
+        value = "-" + fixLit(t[1]);
     else if (t.size() == 1 && k[0] == CXToken_Identifier) {
         if (t[0] == "NULL" || t[0] == "nullptr")
             value = "nullptr";
@@ -978,6 +1011,7 @@ void Translator::onMacro(CXCursor c) {
         }
     }
     if (value.empty()) return;
+    for (auto it = casts.rbegin(); it != casts.rend(); ++it) value = "(" + value + " as " + *it + ")";
     macro_values[name] = value;
     result_file += "#define " + name + " " + value + "\n";
 }

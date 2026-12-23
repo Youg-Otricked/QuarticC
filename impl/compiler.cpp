@@ -2030,8 +2030,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         }
         llvm::Type* srcTy = value->getType();
         if (srcTy == dstTy) return value;
-        bool srcSigned = is_unsigned_type(getExpressionType((*bin)->left_node));
-        bool dstSigned = is_unsigned_type(typeNode->tok.value);
+        bool srcSigned = !is_unsigned_type(getExpressionType((*bin)->left_node));
+        bool dstSigned = !is_unsigned_type(typeNode->tok.value);
         if (srcTy->isIntegerTy() && dstTy->isIntegerTy()) {
             unsigned srcBits = srcTy->getIntegerBitWidth();
             unsigned dstBits = dstTy->getIntegerBitWidth();
@@ -2294,8 +2294,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
         } else if (lty->isIntegerTy() && rty->isIntegerTy()) {
             unsigned lBits = lty->getIntegerBitWidth();
             unsigned rBits = rty->getIntegerBitWidth();
-            bool srcSigned = is_unsigned_type(getExpressionType((*bin)->left_node));
-            bool dstSigned = is_unsigned_type(getExpressionType((*bin)->right_node));
+            bool srcSigned = !is_unsigned_type(getExpressionType((*bin)->left_node));
+            bool dstSigned = !is_unsigned_type(getExpressionType((*bin)->right_node));
             if (lBits == 1 || rBits == 1 || lBits == 2 || rBits == 2) {
             } else {
                 if (srcSigned != dstSigned) {
@@ -2321,6 +2321,7 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
     }
     bool isFloatTy = lty->isFloatingPointTy();
     bool isUnsigned = is_unsigned_type(getExpressionType((*bin)->left_node));
+    bool rIsUnsigned = is_unsigned_type(getExpressionType((*bin)->right_node));
     switch ((*bin)->op_tok.type) {
     case TokenType::PLUS:
         if (lty->isPointerTy() || rty->isPointerTy() || lty->isArrayTy()) {
@@ -2695,7 +2696,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
             if (lBits < rBits) {
                 L = isUnsigned ? builder->CreateZExt(L, rty, "promote") : builder->CreateSExt(L, rty, "promote");
             } else if (rBits < lBits) {
-                R = isUnsigned ? builder->CreateZExt(R, lty, "promote") : builder->CreateSExt(R, lty, "promote");
+                R = is_unsigned_type(getExpressionType((*bin)->right_node)) ? builder->CreateZExt(R, lty, "promote")
+                                                                            : builder->CreateSExt(R, lty, "promote");
             }
 
             return (op == TokenType::EQ_TO) ? builder->CreateICmpEQ(L, R, "icmpeq") : builder->CreateICmpNE(L, R, "icmpne");
@@ -2732,7 +2734,8 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                 if (lBits < rBits) {
                     L = isUnsigned ? builder->CreateZExt(L, rty, "promote") : builder->CreateSExt(L, rty, "promote");
                 } else if (rBits < lBits) {
-                    R = isUnsigned ? builder->CreateZExt(R, lty, "promote") : builder->CreateSExt(R, lty, "promote");
+                    R = is_unsigned_type(getExpressionType((*bin)->right_node)) ? builder->CreateZExt(R, lty, "promote")
+                                                                                : builder->CreateSExt(R, lty, "promote");
                 }
 
                 boolResult = (op == TokenType::QEQEQ) ? builder->CreateICmpEQ(L, R, "qicmpeq") : builder->CreateICmpNE(L, R, "qicmpne");
@@ -2766,7 +2769,7 @@ llvm::Value* LLVMCompiler::emitBinOp(BinOpNode* const* bin) {
                 L = isUnsigned ? builder->CreateZExt(L, R->getType()) : builder->CreateSExt(L, R->getType());
                 lty = L->getType();
             } else if (rBits < lBits) {
-                R = isUnsigned ? builder->CreateZExt(R, L->getType()) : builder->CreateSExt(R, L->getType());
+                R = rIsUnsigned ? builder->CreateZExt(R, L->getType()) : builder->CreateSExt(R, L->getType());
                 rty = R->getType();
             }
         } else if (lty->isFloatingPointTy() && rty->isFloatingPointTy()) {
@@ -4287,6 +4290,9 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 }
                 cg_error((*asn)->op_tok.pos, "type mismatch in assignment", "QC-T037");
                 return nullptr;
+            } else {
+                srcTy = destTy;
+                if (!(rhsVal = castValue(rhsVal, destTy, lhsTypeStr, rhsType, get_pos((*asn)->value)))) { return nullptr; }
             }
         }
     } else {
@@ -4754,6 +4760,7 @@ llvm::Value* LLVMCompiler::emitMapLit(MapLiteralNode* const* mapLit, std::string
         if (!fieldValue) return nullptr;
         fieldValue = castValue(fieldValue, llvm::cast<llvm::StructType>(structVal->getType())->getElementType(fieldIndex), fieldType,
                                resolveTypeName(getExpressionType(valueNode, false), false), (*mapLit)->pos);
+        if (!fieldValue) return nullptr;
         structVal = builder->CreateInsertValue(structVal, fieldValue, fieldIndex);
     }
     auto applyDefault = [&]<typename T>(const std::vector<T>& fields) -> bool {
@@ -6604,9 +6611,9 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
             cg_error(get_pos(arrAcc), "pointer arithmetic cannot be preformed on void pointers", "QC-S130");
             return nullptr;
         }
-        llvm::Value* value = emitExpr(arrAcc->indices[0]);
+        llvm::Value* value = emitExpr(arrAcc->indice);
         if (!value || !value->getType()->isIntegerTy()) {
-            cg_error(get_pos(arrAcc->indices[0]), "attempted to index a pointer with a non-integer value.", "QC-S239");
+            cg_error(get_pos(arrAcc->indice), "attempted to index a pointer with a non-integer value.", "QC-S239");
             return nullptr;
         }
         ptrTy.pop_back();
@@ -6615,9 +6622,9 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
     }
     if (genericiseOrFindClass(ptrTy)) {
         llvm::Value* obj = emitLValue(arrAcc->base, true);
-        llvm::Value* idx = emitExpr(arrAcc->indices[0]);
+        llvm::Value* idx = emitExpr(arrAcc->indice);
         llvm::Value* ref = emitVirtualOrDirectCall(ptrTy, "operator[]", obj, {idx},
-                                                   {resolveTypeName(getExpressionType(arrAcc->indices[0], false), false)});
+                                                   {resolveTypeName(getExpressionType(arrAcc->indice, false), false)});
         if (!ref) {
             cg_error(get_pos(arrAcc), ptrTy + " does not have operator[]", "QC-S240");
             addMethodNotes(ptrTy, "operator[]", {idx}, get_pos(arrAcc));
@@ -6638,7 +6645,7 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
 
         if (arrTy->isPointerTy()) {
             llvm::Value* ptr = builder->CreateLoad(arrTy, arrAlloc, resolveVolatileVar(name), "arr_ptr");
-            llvm::Value* indexVal = emitExpr(arrAcc->indices[0]);
+            llvm::Value* indexVal = emitExpr(arrAcc->indice);
             if (!indexVal) return nullptr;
             auto it = findArrayType(name);
             if (it == arrayTypeStrings.end()) {
@@ -6654,18 +6661,10 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
             }
             return builder->CreateLoad(elemTy, elemPtr, resolveVolatileVar(name), "arr_elem");
         } else if (arrTy->isArrayTy()) {
-            std::vector<llvm::Value*> indices = {builder->getInt32(0)};
-            for (size_t i = 0; i < arrAcc->indices.size(); i++) {
-                llvm::Value* indexVal = emitExpr(arrAcc->indices[i]);
-                if (!indexVal) return nullptr;
-                indices.push_back(indexVal);
-            }
-
-            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, indices, "arr_elem_ptr");
-            llvm::Type* elemTy = arrTy;
-            for (size_t i = 0; i < arrAcc->indices.size(); i++) {
-                if (elemTy->isArrayTy()) { elemTy = elemTy->getArrayElementType(); }
-            }
+            llvm::Value* indexVal = emitExpr(arrAcc->indice);
+            if (!indexVal) return nullptr;
+            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {indexVal}, "arr_elem_ptr");
+            llvm::Type* elemTy = arrTy->getArrayElementType();
             return builder->CreateLoad(elemTy, elemPtr, resolveVolatileVar(name), "arr_elem");
         }
     }
@@ -6683,7 +6682,7 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
             cg_error(get_pos(arrAcc), "cannot determine element type for array access", "QC-T051");
             return nullptr;
         }
-        llvm::Value* idx = emitExpr(arrAcc->indices[arrAcc->indices.size() - 1]);
+        llvm::Value* idx = emitExpr(arrAcc->indice);
         llvm::Value* elemPtr = builder->CreateInBoundsGEP(val->getType(), base, {builder->getInt32(0), idx}, "arr_elem_ptr");
         return builder->CreateLoad(elemTy, elemPtr, "arr_elem");
     } else {
@@ -6693,7 +6692,7 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
             cg_error(get_pos(arrAcc), "cannot determine element type for array access", "QC-T051");
             return nullptr;
         }
-        llvm::Value* idx = emitExpr(arrAcc->indices[arrAcc->indices.size() - 1]);
+        llvm::Value* idx = emitExpr(arrAcc->indice);
         if (!base || !base->getType()->isPointerTy()) {
             cg_error(get_pos(arrAcc), "cannot indice a non-pointer non-array", "QC-T051");
             return nullptr;
@@ -7482,7 +7481,7 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
                 if (auto arrayType = resolveArrayType(name)) { return *arrayType; }
             }
         }
-        std::string idxType = getExpressionType((*arrAcc)->indices[0]);
+        std::string idxType = getExpressionType((*arrAcc)->indice);
         std::string ovl = operatorReturnType(baseType, "operator[]", {idxType}, strip);
         if (!ovl.empty()) return ovl;
         return "unknown";
