@@ -6664,7 +6664,7 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
         } else if (arrTy->isArrayTy()) {
             llvm::Value* indexVal = emitExpr(arrAcc->indice);
             if (!indexVal) return nullptr;
-            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {builder->getInt32(0), builder->getInt32(0), indexVal},
+            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {builder->getInt32(0), indexVal},
                                                               "arr_elem_ptr");
             llvm::Type* elemTy = arrTy->getArrayElementType();
             return builder->CreateLoad(elemTy, elemPtr, resolveVolatileVar(name), "arr_elem");
@@ -6672,12 +6672,14 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
     }
     if (llvm::Type* ty = llvmTypeFor(getExpressionType(arrAcc->base, false)); ty && ty->isArrayTy()) {
         llvm::Value* base = emitLValue(arrAcc->base);
+        if (!base) return nullptr;
         llvm::Type* elemTy = llvm::cast<llvm::ArrayType>(ty)->getElementType();
         if (!elemTy) {
             cg_error(get_pos(arrAcc), "cannot determine element type for array access", "QC-T051");
             return nullptr;
         }
         llvm::Value* idx = emitExpr(arrAcc->indice);
+        if (!idx) return nullptr;
         llvm::Value* elemPtr = builder->CreateInBoundsGEP(ty, base, {builder->getInt32(0), idx}, "arr_elem_ptr");
         return builder->CreateLoad(elemTy, elemPtr, "arr_elem");
     } else {
