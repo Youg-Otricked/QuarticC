@@ -1308,7 +1308,7 @@ class LLVMCompiler {
                 advance();
             }
             size_t val = std::stoull(num, nullptr, 16);
-            if (current_char == 'l') {
+            if (current_char == 'l' || current_char == 'L') {
                 advance();
                 if (current_char == 'l' || current_char == 'L') {
                     advance();
@@ -1377,7 +1377,7 @@ class LLVMCompiler {
                 advance();
             }
             size_t val = std::stoull(num, nullptr, 8);
-            if (current_char == 'l') {
+            if (current_char == 'l' || current_char == 'L') {
                 advance();
                 if (current_char == 'l' || current_char == 'L') {
                     advance();
@@ -1457,7 +1457,7 @@ class LLVMCompiler {
                 advance();
             }
             size_t val = std::stoull(num, nullptr, 2);
-            if (current_char == 'l') {
+            if (current_char == 'l' || current_char == 'L') {
                 advance();
                 if (current_char == 'l' || current_char == 'L') {
                     advance();
@@ -1810,7 +1810,7 @@ class LLVMCompiler {
                     uint64_t zeroBytes = (destLen - srcLen) * srcArrTy->getElementType()->getPrimitiveSizeInBits() / 8;
                     builder->CreateMemSetInline(zeroStart, llvm::MaybeAlign(), builder->getInt8(0), builder->getInt64(zeroBytes));
                 }
-                rhs = newArr;
+                rhs = builder->CreateLoad(destArrTy, newArr);
             } else if (srcTy->isDoubleTy() && destTy->isFloatTy()) {
                 if (!is_explicit) {
                     cg_error(pos, "cannot assign double to float (loses percision)", "QC-S149");
