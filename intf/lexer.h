@@ -42,7 +42,8 @@ inline bool is_keyword(const std::string& id) {
         /* goto */ id == "goto" || id == "jmp" ||
         /* patterns */ id == "pattern" || id == "fits" ||
         /* panic */ id == "panic" || id == "typeof" ||
-        /* stmt values */ id == "returning");
+        /* stmt values */ id == "returning" ||
+        /* coroutines */ id == "co_return" || id == "co_yield" || id == "co_await");
 }
 class Lexer {
   public:

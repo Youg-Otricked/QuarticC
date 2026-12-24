@@ -484,8 +484,8 @@ class LLVMCompiler {
         std::string returnType;
         for (auto& method : it->second.classMethods) {
             if (method.name_tok.value == methodName) {
-                if (method.return_types.empty()) return "";
-                returnType = method.return_types[0].value;
+                if (method.is_constructor) return "";
+                returnType = method.return_type.value;
                 break;
             }
         }
@@ -2235,9 +2235,9 @@ class LLVMCompiler {
                 }
             }
             exitScope();
-            std::vector<Token> retTypes;
-            if (deducedRetType != "void") { retTypes.push_back(Token{TokenType::IDENTIFIER, deducedRetType, modTok.pos}); }
-            FuncDefNode helperFn(retTypes, std::optional<Token>(helperNameTok), params, modInfo.onUse);
+            Token retType;
+            if (deducedRetType != "void") { retType = Token{TokenType::IDENTIFIER, deducedRetType, modTok.pos}; }
+            FuncDefNode helperFn(retType, std::optional<Token>(helperNameTok), params, modInfo.onUse);
             llvm::Function* helperFunc = emitFuncDef(helperFn);
             if (!helperFunc) return nullptr;
             currentValue = builder->CreateCall(helperFunc, {currentValue});
@@ -3024,7 +3024,7 @@ class LLVMCompiler {
     ClassMethodInfo* classMethodFromFuncDef(const FuncDefNode* func_def, const std::string& className, const std::string& funName) {
         return new ClassMethodInfo{.name_tok = Token(TokenType::IDENTIFIER, funName, func_def->name_tok->pos),
                                    .params = std::vector(func_def->params.begin(), func_def->params.end()),
-                                   .return_types = func_def->return_types,
+                                   .return_type = func_def->return_type,
                                    .body = func_def->body,
                                    .modifiers = func_def->modifiers,
                                    .generics = func_def->generics};
@@ -3032,7 +3032,7 @@ class LLVMCompiler {
     FuncDefNode* funcDefFromClassMethod(const ClassMethodInfo& method, const std::string& className, std::string delim = "::") {
         std::string mangledName = className + delim + method.name_tok.value;
         Token nameTok(TokenType::IDENTIFIER, mangledName, method.name_tok.pos);
-        return new FuncDefNode(method.return_types, nameTok, std::list(method.params.begin(), method.params.end()), method.body, "", false, false,
+        return new FuncDefNode(method.return_type, nameTok, std::list(method.params.begin(), method.params.end()), method.body, "", false, false,
                                method.generics, false, isHeader, method.modifiers);
     }
     std::unordered_map<std::string, std::unordered_map<std::string, llvm::Function*>> genericisedMethods;
@@ -3902,15 +3902,15 @@ class LLVMCompiler {
         llvm::FunctionType* baseFuncTy = nullptr;
         bool savedDeducingReturn = deducingReturn;
         std::string savedRetConcept = returnConcept;
-        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+        if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
             deducingReturn = true;
-            returnConcept = method.return_types[0].value;
-            baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+            returnConcept = method.return_type.value;
+            baseFuncTy = llvmFuncTypeFor({Token(method.return_type.type, "void", method.return_type.pos)}, method.params);
         } else {
             deducingReturn = false;
             returnConcept = "";
-            baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+            baseFuncTy = llvmFuncTypeFor(method.return_type, method.params);
         }
         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
@@ -4152,7 +4152,7 @@ class LLVMCompiler {
             specNameTok.value = specializedName;
             specFn.name_tok = specNameTok;
             for (auto& param : specFn.params) { param.type.value = substituteGenerics(param.type.value); }
-            for (auto& ret : specFn.return_types) { ret.value = substituteGenerics(ret.value); }
+            specFn.return_type.value = substituteGenerics(specFn.return_type.value);
             llvm::Function* specializedResult = emitFuncDef(specFn);
             this->currentGenericTypes = oldGenericTypes;
             currentGenericTypeStrings = oldGenericTypeStrings;
@@ -4169,15 +4169,15 @@ class LLVMCompiler {
         llvm::FunctionType* fnTy = nullptr;
         bool savedDeducingReturn = deducingReturn;
         std::string savedRetConcept = returnConcept;
-        if (funcDef->return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(funcDef->return_types[0].value))) &&
-            userTypes.at(baseTypeName(resolveTypeName(funcDef->return_types[0].value))).kind == UserTypeKind::Concept) {
+        if (userTypes.contains(baseTypeName(resolveTypeName(funcDef->return_type.value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(funcDef->return_type.value))).kind == UserTypeKind::Concept) {
             deducingReturn = true;
-            returnConcept = funcDef->return_types[0].value;
-            fnTy = llvmFuncTypeFor({Token(funcDef->return_types[0].type, "void", funcDef->return_types[0].pos)}, funcDef->params);
+            returnConcept = funcDef->return_type.value;
+            fnTy = llvmFuncTypeFor(Token(funcDef->return_type.type, "void", funcDef->return_type.pos), funcDef->params);
         } else {
             deducingReturn = false;
             returnConcept = "";
-            fnTy = llvmFuncTypeFor(funcDef->return_types, funcDef->params);
+            fnTy = llvmFuncTypeFor(funcDef->return_type, funcDef->params);
         }
         if (!fnTy) { return nullptr; }
         llvm::Function* fn = module->getFunction(specializedName);
@@ -4225,7 +4225,7 @@ class LLVMCompiler {
             locals[param.name.value] = alloca;
             if (param.signature.has_value()) {
                 varTypes[param.name.value] = "fn";
-                lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_types, param.signature->params);
+                lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_type, param.signature->params);
             } else {
                 std::string t = param.type.value;
                 if (t.find("[]") != std::string::npos) {
@@ -4748,17 +4748,16 @@ class LLVMCompiler {
                             llvm::FunctionType* baseFuncTy = nullptr;
                             bool savedDeducingReturn = deducingReturn;
                             std::string savedRetConcept = returnConcept;
-                            if (proofMethod.return_types.size() != 0 &&
-                                userTypes.contains(baseTypeName(resolveTypeName(proofMethod.return_types[0].value))) &&
-                                userTypes.at(baseTypeName(resolveTypeName(proofMethod.return_types[0].value))).kind == UserTypeKind::Concept) {
+                            if (!proofMethod.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(proofMethod.return_type.value))) &&
+                                userTypes.at(baseTypeName(resolveTypeName(proofMethod.return_type.value))).kind == UserTypeKind::Concept) {
                                 deducingReturn = true;
-                                returnConcept = proofMethod.return_types[0].value;
-                                baseFuncTy = llvmFuncTypeFor({Token(proofMethod.return_types[0].type, "void", proofMethod.return_types[0].pos)},
+                                returnConcept = proofMethod.return_type.value;
+                                baseFuncTy = llvmFuncTypeFor({Token(proofMethod.return_type.type, "void", proofMethod.return_type.pos)},
                                                              proofMethod.params);
                             } else {
                                 deducingReturn = false;
                                 returnConcept = "";
-                                baseFuncTy = llvmFuncTypeFor(proofMethod.return_types, proofMethod.params);
+                                baseFuncTy = llvmFuncTypeFor(proofMethod.return_type, proofMethod.params);
                             }
                             for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
                             llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
@@ -4948,9 +4947,7 @@ class LLVMCompiler {
                         for (auto& param : concreteMethod.params) {
                             if (param.type.value == "Self") { param.type.value = mapKey + "*"; }
                         }
-                        for (auto& ret : concreteMethod.return_types) {
-                            if (ret.value == "Self") { ret.value = mapKey + "*"; }
-                        }
+                        if (concreteMethod.return_type.value == "Self") { concreteMethod.return_type.value = mapKey + "*"; }
                         FuncDefNode* funcNode = funcDefFromClassMethod(concreteMethod, mapKey, "_");
                         functionDefs[methodName] = funcNode;
                         if (!concreteMethod.generics.empty()) { continue; }
@@ -4975,47 +4972,44 @@ class LLVMCompiler {
                                 }
                             }
                             if (!alreadyProvided) {
-                                ClassMethodInfo concreteMethod = defaultMethod;
-                                for (auto& param : concreteMethod.params) {
+                                for (auto& param : defaultMethod.params) {
                                     if (param.type.value == "Self") { param.type.value = mapKey + "*"; }
                                 }
-                                for (auto& ret : concreteMethod.return_types) {
-                                    if (ret.value == "Self") { ret.value = mapKey + "*"; }
-                                }
+                                if (defaultMethod.return_type.value == "Self") { defaultMethod.return_type.value = mapKey + "*"; }
                                 if (userInfo && userInfo->kind == UserTypeKind::Class) {
-                                    userInfo->classMethods.push_back(concreteMethod);
+                                    userInfo->classMethods.push_back(defaultMethod);
                                     size_t newIdx = userInfo->classMethods.size() - 1;
-                                    if (!concreteMethod.generics.empty()) {
-                                        if (!concreteMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
+                                    if (!defaultMethod.generics.empty()) {
+                                        if (!defaultMethod.is_static) { genericMethodIndices[mapKey].push_back(newIdx); }
                                     } else {
-                                        std::string mangledName = mapKey + "_" + concreteMethod.name_tok.value;
+                                        std::string mangledName = mapKey + "_" + defaultMethod.name_tok.value;
                                         std::vector<llvm::Type*> paramTypes;
                                         paramTypes.push_back(llvm::PointerType::get(context, 0));
                                         llvm::FunctionType* baseFuncTy = nullptr;
                                         bool savedDeducingReturn = deducingReturn;
                                         std::string savedRetConcept = returnConcept;
-                                        if (concreteMethod.return_types.size() != 0 &&
-                                            userTypes.contains(baseTypeName(resolveTypeName(concreteMethod.return_types[0].value))) &&
-                                            userTypes.at(baseTypeName(resolveTypeName(concreteMethod.return_types[0].value))).kind ==
+                                        if (!defaultMethod.is_constructor &&
+                                            userTypes.contains(baseTypeName(resolveTypeName(defaultMethod.return_type.value))) &&
+                                            userTypes.at(baseTypeName(resolveTypeName(defaultMethod.return_type.value))).kind ==
                                                 UserTypeKind::Concept) {
                                             deducingReturn = true;
-                                            returnConcept = concreteMethod.return_types[0].value;
+                                            returnConcept = defaultMethod.return_type.value;
                                             baseFuncTy = llvmFuncTypeFor(
-                                                {Token(concreteMethod.return_types[0].type, "void", concreteMethod.return_types[0].pos)},
-                                                concreteMethod.params);
+                                                {Token(defaultMethod.return_type.type, "void", defaultMethod.return_type.pos)},
+                                                defaultMethod.params);
                                         } else {
                                             deducingReturn = false;
                                             returnConcept = "";
-                                            baseFuncTy = llvmFuncTypeFor(concreteMethod.return_types, concreteMethod.params);
+                                            baseFuncTy = llvmFuncTypeFor(defaultMethod.return_type, defaultMethod.params);
                                         }
                                         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
                                         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
                                         llvm::Function* fn = module->getFunction(mangledName);
                                         if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::WeakODRLinkage, mangledName, module); }
-                                        classMethods[mapKey][concreteMethod.name_tok.value].push_back(fn);
-                                        functionDefs[mangledName] = funcDefFromClassMethod(concreteMethod, mapKey, "_");
+                                        classMethods[mapKey][defaultMethod.name_tok.value].push_back(fn);
+                                        functionDefs[mangledName] = funcDefFromClassMethod(defaultMethod, mapKey, "_");
                                         llvm::Function* currentTarget = fn;
-                                        if (!concreteMethod.modifiers.empty()) {
+                                        if (!defaultMethod.modifiers.empty()) {
                                             std::string implName = "_impl_" + methodName;
                                             currentTarget = llvm::Function::Create(fn->getFunctionType(), llvm::Function::InternalLinkage, implName,
                                                                                    module);
@@ -5028,19 +5022,19 @@ class LLVMCompiler {
                                         llvm::DISubprogram* oldSubprogram = currentSubprogram;
                                         llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                                         if (config.debug_symbols) {
-                                            setupDebugFunction(fn, concreteMethod.name_tok.value, concreteMethod.name_tok.pos);
-                                            setDebugLocation(concreteMethod.name_tok.pos);
+                                            setupDebugFunction(fn, defaultMethod.name_tok.value, defaultMethod.name_tok.pos);
+                                            setDebugLocation(defaultMethod.name_tok.pos);
                                         }
                                         enterScope();
                                         currentThis = currentTarget->getArg(0);
                                         if (config.debug_symbols && currentSubprogram) {
                                             llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                currentSubprogram, "this", 1, getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                getLineNoFromPos(concreteMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"),
+                                                currentSubprogram, "this", 1, getDebugFile(defaultMethod.name_tok.pos.file_id),
+                                                getLineNoFromPos(defaultMethod.name_tok.pos), getDebugType(resolveTypeName(mapKey, false) + "*"),
                                                 true);
                                             diBuilder->insertDbgValueIntrinsic(currentThis, debugParam, diBuilder->createExpression(),
                                                                                llvm::DILocation::get(builder->getContext(),
-                                                                                                     getLineNoFromPos(concreteMethod.name_tok.pos), 0,
+                                                                                                     getLineNoFromPos(defaultMethod.name_tok.pos), 0,
                                                                                                      currentSubprogram),
                                                                                builder->GetInsertBlock());
                                         }
@@ -5048,8 +5042,8 @@ class LLVMCompiler {
                                         varTypes["this"] = resolveTypeName(mapKey, false) + "*";
                                         currentClassName = resolveTypeName(mapKey, false);
                                         currentFunction = currentTarget;
-                                        for (size_t i = 0; i < concreteMethod.params.size(); i++) {
-                                            auto& param = concreteMethod.params[i];
+                                        for (size_t i = 0; i < defaultMethod.params.size(); i++) {
+                                            auto& param = defaultMethod.params[i];
                                             llvm::Type* paramTy;
                                             std::string typeDescriptor;
                                             if (param.signature.has_value()) {
@@ -5063,11 +5057,11 @@ class LLVMCompiler {
                                             builder->CreateStore(currentTarget->getArg(i + 1), alloc);
                                             if (config.debug_symbols && currentSubprogram) {
                                                 llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                    currentSubprogram, param.name.value, i + 2, getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                    getLineNoFromPos(concreteMethod.name_tok.pos), getDebugType(param.type.value), true);
+                                                    currentSubprogram, param.name.value, i + 2, getDebugFile(defaultMethod.name_tok.pos.file_id),
+                                                    getLineNoFromPos(defaultMethod.name_tok.pos), getDebugType(param.type.value), true);
                                                 diBuilder->insertDbgValueIntrinsic(
                                                     currentTarget->getArg(i + 1), debugParam, diBuilder->createExpression(),
-                                                    llvm::DILocation::get(builder->getContext(), getLineNoFromPos(concreteMethod.name_tok.pos), 0,
+                                                    llvm::DILocation::get(builder->getContext(), getLineNoFromPos(defaultMethod.name_tok.pos), 0,
                                                                           currentSubprogram),
                                                     builder->GetInsertBlock());
                                             }
@@ -5075,7 +5069,7 @@ class LLVMCompiler {
                                             varTypes[param.name.value] = typeDescriptor;
                                             volatileVars[param.name.value] = param.isVolatile;
                                         }
-                                        if (concreteMethod.body) { emitStmt(concreteMethod.body); }
+                                        if (defaultMethod.body) { emitStmt(defaultMethod.body); }
                                         if (!builder->GetInsertBlock()->hasTerminator()) {
                                             if (currentTarget->getReturnType()->isVoidTy()) {
                                                 builder->CreateRetVoid();
@@ -5089,10 +5083,10 @@ class LLVMCompiler {
                                         exitScope();
                                         currentSubprogram = oldSubprogram;
                                         builder->SetCurrentDebugLocation(oldDebugLoc);
-                                        if (!concreteMethod.modifiers.empty()) {
+                                        if (!defaultMethod.modifiers.empty()) {
                                             llvm::FunctionType* fTy = fn->getFunctionType();
-                                            for (int i = (int)concreteMethod.modifiers.size() - 1; i >= 0; --i) {
-                                                Token modTok = concreteMethod.modifiers[i];
+                                            for (int i = (int)defaultMethod.modifiers.size() - 1; i >= 0; --i) {
+                                                Token modTok = defaultMethod.modifiers[i];
                                                 if (!modifiers.count(modTok.value)) {
                                                     cg_error(modTok.pos, "unknown modifier '" + modTok.value + "'", "QC-S112");
                                                     addTypeNotes(modTok.value, modTok.pos, UserTypeKind::Modifier);
@@ -5104,7 +5098,7 @@ class LLVMCompiler {
                                                 auto linkage = isOutermost ? llvm::Function::WeakODRLinkage : llvm::Function::InternalLinkage;
                                                 std::string proceedName = "_proceed_" + std::to_string(i) + "_" + methodName;
                                                 llvm::Function* proceedFunc = synthesizeProceed(proceedName, currentTarget, modInfo.onReturn,
-                                                                                                *funcDefFromClassMethod(concreteMethod, mapKey, "_"));
+                                                                                                *funcDefFromClassMethod(defaultMethod, mapKey, "_"));
                                                 llvm::Function* layerFunc = isOutermost ? fn : module->getFunction(layerName);
                                                 if (!layerFunc) { layerFunc = llvm::Function::Create(fTy, linkage, layerName, module); }
                                                 auto savedDefers = defersStack;
@@ -5112,8 +5106,8 @@ class LLVMCompiler {
                                                 llvm::DISubprogram* oldSubprogram = currentSubprogram;
                                                 llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
                                                 if (config.debug_symbols) {
-                                                    setupDebugFunction(fn, concreteMethod.name_tok.value, concreteMethod.name_tok.pos);
-                                                    setDebugLocation(concreteMethod.name_tok.pos);
+                                                    setupDebugFunction(fn, defaultMethod.name_tok.value, defaultMethod.name_tok.pos);
+                                                    setDebugLocation(defaultMethod.name_tok.pos);
                                                 }
                                                 defersStack.clear();
                                                 errdefersStack.clear();
@@ -5127,31 +5121,31 @@ class LLVMCompiler {
                                                 currentThis = layerFunc->getArg(0);
                                                 if (config.debug_symbols && currentSubprogram) {
                                                     llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
-                                                        currentSubprogram, "this", 1, getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                        getLineNoFromPos(concreteMethod.name_tok.pos),
+                                                        currentSubprogram, "this", 1, getDebugFile(defaultMethod.name_tok.pos.file_id),
+                                                        getLineNoFromPos(defaultMethod.name_tok.pos),
                                                         getDebugType(resolveTypeName(mapKey, false) + "*"), true);
                                                     diBuilder->insertDbgValueIntrinsic(
                                                         currentThis, debugParam, diBuilder->createExpression(),
-                                                        llvm::DILocation::get(builder->getContext(), getLineNoFromPos(concreteMethod.name_tok.pos), 0,
+                                                        llvm::DILocation::get(builder->getContext(), getLineNoFromPos(defaultMethod.name_tok.pos), 0,
                                                                               currentSubprogram),
                                                         builder->GetInsertBlock());
                                                 }
                                                 varTypes["this"] = resolveTypeName(mapKey, false) + "*";
                                                 std::vector<llvm::Value*> forwardArgs;
                                                 forwardArgs.push_back(currentThis);
-                                                for (size_t pIdx = 0; pIdx < concreteMethod.params.size(); pIdx++) {
-                                                    auto& param = concreteMethod.params[pIdx];
+                                                for (size_t pIdx = 0; pIdx < defaultMethod.params.size(); pIdx++) {
+                                                    auto& param = defaultMethod.params[pIdx];
                                                     llvm::Value* argVal = layerFunc->getArg(pIdx + 1);
                                                     argVal->setName(param.name.value);
                                                     if (config.debug_symbols && currentSubprogram) {
                                                         llvm::DILocalVariable* debugParam = diBuilder->createParameterVariable(
                                                             currentSubprogram, param.name.value, pIdx + 2,
-                                                            getDebugFile(concreteMethod.name_tok.pos.file_id),
-                                                            getLineNoFromPos(concreteMethod.name_tok.pos), getDebugType(param.type.value), true);
+                                                            getDebugFile(defaultMethod.name_tok.pos.file_id),
+                                                            getLineNoFromPos(defaultMethod.name_tok.pos), getDebugType(param.type.value), true);
                                                         diBuilder->insertDbgValueIntrinsic(
                                                             argVal, debugParam, diBuilder->createExpression(),
                                                             llvm::DILocation::get(builder->getContext(),
-                                                                                  getLineNoFromPos(concreteMethod.name_tok.pos), 0,
+                                                                                  getLineNoFromPos(defaultMethod.name_tok.pos), 0,
                                                                                   currentSubprogram),
                                                             builder->GetInsertBlock());
                                                     }
@@ -5197,10 +5191,10 @@ class LLVMCompiler {
                                         }
                                     }
                                 } else {
-                                    std::string mangledName = mapKey + "_" + concreteMethod.name_tok.value;
-                                    FuncDefNode* funcNode = funcDefFromClassMethod(concreteMethod, mapKey, "_");
+                                    std::string mangledName = mapKey + "_" + defaultMethod.name_tok.value;
+                                    FuncDefNode* funcNode = funcDefFromClassMethod(defaultMethod, mapKey, "_");
                                     functionDefs[mangledName] = funcNode;
-                                    if (!concreteMethod.generics.empty()) { continue; }
+                                    if (!defaultMethod.generics.empty()) { continue; }
                                     emitFuncDef(*funcNode);
                                 }
                             }
@@ -5843,7 +5837,7 @@ class LLVMCompiler {
                 llvm::AllocaInst* retAlloc = createEntryAlloca("returns", retVal->getType());
                 builder->CreateStore(retVal, retAlloc);
                 locals["returns"] = retAlloc;
-                varTypes["returns"] = fn.return_types.empty() ? "void" : fn.return_types[0].value;
+                varTypes["returns"] = fn.return_type.value;
             } else {
                 llvm::AllocaInst* retAlloc = createEntryAlloca("returns", builder->getPtrTy());
                 builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), retAlloc);
@@ -5863,9 +5857,9 @@ class LLVMCompiler {
         return proceedFunc;
     }
     llvm::Function* emitFuncDef(FuncDefNode& fn);
-    llvm::FunctionType* llvmFuncTypeForHelper(const std::vector<Token>& returnTypes, const std::vector<ParamTypeInfo>& params);
-    llvm::FunctionType* llvmFuncTypeFor(const std::vector<Token>& retTypes, const std::list<Parameter>& params);
-    llvm::FunctionType* llvmFuncTypeFor(const std::vector<Token>& returnTypes, const std::vector<Parameter>& params);
+    llvm::FunctionType* llvmFuncTypeForHelper(const Token& returnType, const std::vector<ParamTypeInfo>& params);
+    llvm::FunctionType* llvmFuncTypeFor(const Token& returnType, const std::vector<Parameter>& params);
+    llvm::FunctionType* llvmFuncTypeFor(const Token& returnType, const std::list<Parameter>& params);
     llvm::Type* llvmTypeFor(std::string qcType);
     std::string lambdaName();
     std::string mangleName(const FuncDefNode& fn);
@@ -5912,11 +5906,7 @@ class LLVMCompiler {
         return v;
     }
     [[gnu::noinline]]
-    void emitMultiRet(MultiReturnNode* mret);
-    [[gnu::noinline]]
     void emitRet(ReturnNode* ret);
-    [[gnu::noinline]]
-    void emitMultiVar(MultiVarDeclNode* mv);
     [[gnu::noinline]]
     void emitIf(IfNode* if_node);
     [[gnu::noinline]]
