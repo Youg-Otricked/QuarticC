@@ -25,9 +25,10 @@ class CallNode;
 class ContinueNode;
 class FuncDefNode;
 class ReturnNode;
+class CoReturnNode;
+class CoYieldNode;
+class CoAwaitNode;
 class CatchNode;
-class MultiReturnNode;
-class MultiVarDeclNode;
 class ArrayDeclNode;
 class ArrayLiteralNode;
 class ArrayAccessNode;
@@ -54,9 +55,9 @@ class ProvesNode;
 using AnyNode = std::variant<std::monostate, NumberNode, StringNode, CharNode, BoolNode, QBoolNode, RefVarDeclNode*, NullptrNode, BinOpNode*,
                              UnaryOpNode*, VarAccessNode*, VarAssignNode*, AssignExprNode*, IfNode*, QIfNode*, StatementsNode*, SwitchNode*,
                              QSwitchNode*, BreakNode*, UnreachableNode*, WhileNode*, ForNode*, ContinueNode*, CallNode*, FuncDefNode*, ReturnNode*,
-                             CatchNode*, TryNode*, MultiReturnNode*, MultiVarDeclNode*, ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*,
-                             MethodCallNode*, PropertyAccessNode*, ForeachNode*, MapLiteralNode*, NamespaceNode*, TypeValueNode, DeferNode*,
-                             ModifierNode*, MatchNode*, TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
+                             CatchNode*, TryNode*, ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*,
+                             ForeachNode*, MapLiteralNode*, NamespaceNode*, TypeValueNode, DeferNode*, ModifierNode*, MatchNode*, TupleValueNode*,
+                             LabelNode, GotoNode, FitsNode, ProvesNode*, CoReturnNode*, CoYieldNode*, CoAwaitNode*>;
 struct GenericType {
     std::string name;
     std::string nonTypeKind;
@@ -146,7 +147,7 @@ class FitsNode {
         AnyNode* condition;
     };
     std::vector<Case> cases;
-    FitsNode(Token type, std::string pattern, Token name, std::vector<Case> cases) : type(type), pattern(pattern), name(name), cases(cases) {};
+    FitsNode(Token type, std::string pattern, Token name, std::vector<Case> cases) : type(type), name(name), pattern(pattern), cases(cases) {};
     Position getPos() { return this->type.pos; }
     FitsNode() {}
     std::string print() const { return type.value + " fits " + pattern; }
@@ -165,7 +166,7 @@ class RefVarDeclNode {
     Position pos;
     Position getPos() { return this->pos; }
     AnyNode target;
-    RefVarDeclNode(Token type, Token name, AnyNode target, Position p) : var_name_tok(name), target(target), pos(p) {
+    RefVarDeclNode(Token type, Token name, AnyNode target, Position p) : var_name_tok(name), pos(p), target(target) {
         type.value.erase(type.value.find_last_not_of('&') + 1);
         this->type_tok = type;
     }
@@ -188,7 +189,7 @@ class Parameter {
     std::optional<AnyNode> default_value;
     class FunctionSignature {
       public:
-        std::vector<Token> return_types;
+        Token return_type;
         std::vector<Parameter> params;
         std::string print() const {
             std::string res = "fn(";
@@ -196,14 +197,7 @@ class Parameter {
                 res += params[i].toString();
                 if (i + 1 != params.size()) res += ", ";
             }
-            res += ") -> ";
-            if (return_types.empty())
-                res += "void";
-            else
-                for (size_t i = 0; i < return_types.size(); i++) {
-                    res += return_types[i].value;
-                    if (i + 1 != return_types.size()) res += ", ";
-                }
+            res += ") -> " + return_type.value;
             return res;
         }
     };
@@ -218,7 +212,7 @@ class Parameter {
 struct ParamTypeInfo {
     Token type;
     struct FunctionSignature {
-        std::vector<Token> return_types;
+        Token return_type;
         std::vector<ParamTypeInfo> params;
     };
     Token name;
@@ -246,7 +240,7 @@ class ClassMethodInfo {
   public:
     Token name_tok;
     std::vector<Parameter> params;
-    std::vector<Token> return_types;
+    Token return_type;
     std::vector<Token> modifiers;
     std::vector<GenericType> generics;
     std::string access;
@@ -264,14 +258,10 @@ class ClassMethodInfo {
         std::string res = is_volatile ? "volatile " : "";
         if (is_final) res += "final ";
         if (is_virtual) res += "virtual ";
-        res += access + " " + name_tok.value + "(";
-        for (size_t i = 0; i < return_types.size(); i++) {
-            res += return_types[i].value;
-            if (i + 1 < return_types.size()) { res += ", "; }
-        }
+        res += access + " " + return_type.value + " " + name_tok.value + "(";
         for (size_t i = 0; i < params.size(); i++) {
             res += params[i].toString();
-            if (i + 1 < return_types.size()) res += ", ";
+            if (i + 1 < params.size()) res += ", ";
         }
         res += ")";
         if (is_override) res += " override";
@@ -295,23 +285,16 @@ class ConceptInfo {
     class FunctionSignature {
       public:
         Token name;
-        std::vector<Token> return_types;
+        Token return_type;
         std::vector<Parameter> params;
         std::vector<GenericType> generics;
         std::string print() const {
-            std::string res = this->name.value + "(";
+            std::string res = return_type.value + " " + this->name.value + "(";
             for (size_t i = 0; i < params.size(); i++) {
                 res += params[i].toString();
                 if (i + 1 != params.size()) res += ", ";
             }
-            res += ") -> ";
-            if (return_types.empty())
-                res += "void";
-            else
-                for (size_t i = 0; i < return_types.size(); i++) {
-                    res += return_types[i].value;
-                    if (i + 1 != return_types.size()) res += ", ";
-                }
+            res += ")";
             return res;
         }
     };
@@ -425,7 +408,7 @@ class AssignExprNode {
     AnyNode target;
     AnyNode value;
     Token op_tok;
-    AssignExprNode(AnyNode t, Token op, AnyNode v) : target(t), op_tok(op), value(v) {}
+    AssignExprNode(AnyNode t, Token op, AnyNode v) : target(t), value(v), op_tok(op) {}
     Position getPos() { return op_tok.pos; }
     std::string print() { return "(" + printAny(target) + " = " + printAny(value) + ")"; }
 };
@@ -438,7 +421,7 @@ class VarAssignNode {
     AnyNode value_node;
     Position getPos() { return var_name_tok.pos; }
     VarAssignNode(bool is_const, Token type, Token name, AnyNode value, bool is_foreign = false)
-        : is_const(is_const), is_foreign(is_foreign), type_tok(type), var_name_tok(name), value_node(value) {}
+        : is_const(is_const), type_tok(type), var_name_tok(name), value_node(value), is_foreign(is_foreign) {}
     bool is_foreign;
     std::string print() const;
 };
@@ -552,7 +535,7 @@ class BreakNode {
   public:
     Token tok;
     AnyNode value;
-    BreakNode(Token t, AnyNode value = std::monostate{}) : value(value), tok(t) {}
+    BreakNode(Token t, AnyNode value = std::monostate{}) : tok(t), value(value) {}
     std::string print() { return "(break)"; }
     Position getPos() { return tok.pos; }
 };
@@ -571,8 +554,7 @@ class WhileNode {
     bool is_dowhile = false;
     Position getPos() { return get_pos(condition); }
     WhileNode(AnyNode cond, StatementsNode* b, bool isdowhile = false, std::string returning_type = "", AnyNode default_value = std::monostate{})
-        : returning_type(returning_type), default_value(default_value), condition(cond), body(b), is_dowhile(isdowhile) {}
-
+        : condition(cond), body(b), is_dowhile(isdowhile), default_value(default_value), returning_type(returning_type) {}
     AnyNode default_value;
     std::string returning_type;
     std::string print() { return "(while " + printAny(condition) + " " + body->print() + ")"; }
@@ -588,7 +570,7 @@ class ForNode {
     Position getPos() { return get_pos(condition); }
     ForNode(std::optional<AnyNode> i, AnyNode cond, std::optional<AnyNode> u, StatementsNode* b, std::string returning_type = "",
             AnyNode default_value = std::monostate{})
-        : returning_type(returning_type), default_value(default_value), init(i), condition(cond), update(u), body(b) {}
+        : init(i), condition(cond), returning_type(returning_type), update(u), body(b), default_value(default_value) {}
     AnyNode default_value;
     std::string print() {
         std::string res = "(for ";
@@ -610,23 +592,23 @@ class ContinueNode {
 
 class FuncDefNode {
   public:
-    bool is_override = false;
-    std::vector<Token> return_types;
     std::optional<Token> name_tok;
+    Token return_type;
+    Position pos;
     std::list<Parameter> params;
     std::vector<Token> modifiers;
-    StatementsNode* body;
     std::vector<GenericType> generics;
     std::string namespace_path;
-    Position pos;
+    StatementsNode* body;
     bool is_extern = false;
     bool is_foreign = false;
     bool is_volatile = false;
     bool is_header = true;
-    FuncDefNode(std::vector<Token> ret_types, std::optional<Token> name, std::list<Parameter> parameters, StatementsNode* func_body,
-                std::string ns = "", bool is_ex = false, bool is_f = false, std::vector<GenericType> generics = {}, bool is_volatile = false,
-                bool is_header = false, std::vector<Token> modifiers = {}, bool is_override = false)
-        : return_types(ret_types), name_tok(name), params(parameters), body(func_body), namespace_path(ns), modifiers(modifiers),
+    bool is_override = false;
+    FuncDefNode(Token ret_type, std::optional<Token> name, std::list<Parameter> parameters, StatementsNode* func_body, std::string ns = "",
+                bool is_ex = false, bool is_f = false, std::vector<GenericType> generics = {}, bool is_volatile = false, bool is_header = false,
+                std::vector<Token> modifiers = {}, bool is_override = false)
+        : name_tok(name), return_type(ret_type), params(parameters), modifiers(modifiers), namespace_path(ns), body(func_body),
           is_override(is_override) {
         this->is_extern = is_ex;
         this->is_foreign = is_f;
@@ -636,24 +618,15 @@ class FuncDefNode {
     }
     Position getPos() const {
         if (name_tok.has_value()) return name_tok.value().pos;
-
-        if (return_types.empty()) return get_pos(body);
-
-        return return_types[0].pos;
+        return return_type.pos;
     }
     std::string print() {
-        std::string result = "";
-        for (size_t i = 0; i < return_types.size(); i++) {
-            result += return_types[i].value;
-            if (i < return_types.size() - 1) result += ", ";
-        }
+        std::string result = return_type.value;
         result += " " + (name_tok ? name_tok->value : "lambda") + "(";
         for (auto& param : params) { result += param.name.value; }
         result += "{" + body->print() + "}";
         return result;
     }
-
-    bool is_multi_return() const { return return_types.size() > 1; }
 };
 
 class CallNode {
@@ -663,34 +636,6 @@ class CallNode {
     CallNode(AnyNode node, std::list<AnyNode> args) : node_to_call(node), arg_nodes(args) {}
     Position getPos() { return get_pos(node_to_call); }
     std::string print() { return printAny(node_to_call) + "(args)"; }
-};
-class MultiReturnNode {
-  public:
-    std::vector<AnyNode> values;
-    Position pos;
-    Position getPos() { return pos; }
-    MultiReturnNode(std::vector<AnyNode> vals, Position p) : values(vals), pos(p) {}
-
-    std::string print() {
-        std::string result = "return ";
-        for (size_t i = 0; i < values.size(); i++) {
-            result += printAny(values[i]);
-            if (i < values.size() - 1) result += ", ";
-        }
-        return result + ";";
-    }
-};
-
-class MultiVarDeclNode {
-  public:
-    bool is_const;
-    std::vector<Token> type_toks;
-    std::vector<Token> var_names;
-    AnyNode value;
-    Position getPos() { return var_names[0].pos; };
-    MultiVarDeclNode(bool is_const, std::vector<Token> type_toks, std::vector<Token> var_names, AnyNode value)
-        : is_const(is_const), type_toks(type_toks), var_names(var_names), value(value) {}
-    std::string print() const { return "(multi var decl)"; }
 };
 class ArrayDeclNode {
   public:
@@ -726,7 +671,7 @@ class ArrayLiteralNode {
     Position pos;
     AnyNode length;
     Position getPos() { return pos; }
-    ArrayLiteralNode(std::vector<AnyNode> elems, Position p, std::string struct_ty = "") : elements(elems), pos(p), type(struct_ty) {}
+    ArrayLiteralNode(std::vector<AnyNode> elems, Position p, std::string struct_ty = "") : elements(elems), type(struct_ty), pos(p) {}
 
     std::string print() {
         std::string result = "[";
@@ -755,9 +700,7 @@ class ArrayAccessNode {
     AnyNode indice;
     Position getPos() { return get_pos(base); }
     ArrayAccessNode(AnyNode base_node, AnyNode idx) : base(base_node), indice(idx) {}
-    std::string print() {
-        return printAny(base) + "[" + printAny(indice) + "]";
-    }
+    std::string print() { return printAny(base) + "[" + printAny(indice) + "]"; }
 };
 class MethodCallNode {
   public:
@@ -796,6 +739,30 @@ class ReturnNode {
 
     std::string print() { return "return " + printAny(value); }
 };
+class CoReturnNode {
+  public:
+    AnyNode value;
+    Position pos;
+    Position getPos() { return pos; }
+    CoReturnNode(AnyNode val, Position p) : value(val), pos(p) {}
+    std::string print() { return "co_return " + printAny(value); }
+};
+class CoYieldNode {
+  public:
+    AnyNode value;
+    Position pos;
+    Position getPos() { return pos; }
+    CoYieldNode(AnyNode val, Position p) : value(val), pos(p) {}
+    std::string print() { return "co_yield " + printAny(value); }
+};
+class CoAwaitNode {
+  public:
+    AnyNode value;
+    Position pos;
+    Position getPos() { return pos; }
+    CoAwaitNode(AnyNode val, Position p) : value(val), pos(p) {}
+    std::string print() { return "co_await " + printAny(value); }
+};
 class PropertyAccessNode {
   public:
     AnyNode* base;
@@ -812,7 +779,7 @@ class ForeachNode {
     AnyNode body;
     Position getPos() { return elem_name.pos; }
     ForeachNode(Token type, Token name, AnyNode coll, AnyNode body_stmt, std::string returning_type = "", AnyNode default_value = std::monostate{})
-        : returning_type(returning_type), default_value(default_value), elem_type(type), elem_name(name), collection(coll), body(body_stmt) {}
+        : elem_type(type), elem_name(name), collection(coll), body(body_stmt), returning_type(returning_type), default_value(default_value) {}
     std::string returning_type;
     AnyNode default_value;
     std::string print() { return "foreach (" + elem_type.value + " " + elem_name.value + " in ...)"; }
@@ -829,10 +796,10 @@ class NamespaceNode {
 class ParseResult;
 using Prs = std::variant<std::monostate, ParseResult, NumberNode, StringNode, CharNode, BoolNode, BinOpNode*, Error*, UnaryOpNode*, VarAccessNode*,
                          VarAssignNode*, AssignExprNode*, StatementsNode*, IfNode*, BreakNode*, UnreachableNode*, SwitchNode*, MatchNode*, WhileNode*,
-                         ForNode*, ContinueNode*, CallNode*, FuncDefNode*, CatchNode*, TryNode*, ReturnNode*, MultiReturnNode*, MultiVarDeclNode*,
-                         ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*, QBoolNode, QIfNode*,
-                         QSwitchNode*, MapLiteralNode*, NamespaceNode*, RefVarDeclNode*, NullptrNode, TypeValueNode, DeferNode*, ModifierNode*,
-                         TupleValueNode*, LabelNode, GotoNode, FitsNode, ProvesNode*>;
+                         ForNode*, ContinueNode*, CallNode*, FuncDefNode*, CatchNode*, TryNode*, ReturnNode*, ArrayDeclNode*, ArrayLiteralNode*,
+                         ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*, QBoolNode, QIfNode*, QSwitchNode*, MapLiteralNode*,
+                         NamespaceNode*, RefVarDeclNode*, NullptrNode, TypeValueNode, DeferNode*, ModifierNode*, TupleValueNode*, LabelNode, GotoNode,
+                         FitsNode, ProvesNode*, CoReturnNode*, CoYieldNode*, CoAwaitNode*>;
 class ParseResult {
   public:
     AnyNode node;

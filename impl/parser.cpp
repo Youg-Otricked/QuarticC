@@ -223,23 +223,9 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 this->advance();
                 continue;
             }
-            std::vector<Token> type_list;
-            auto parse_one_type_into = [&](Token& out_tok) -> bool {
-                std::string field_type = parseTypeString();
-                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
-                return true;
-            };
-            {
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
+            Token type;
+            std::string field_type = parseTypeString();
+            type = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
             Token name_tok;
             if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value != "operator") {
                 name_tok = this->current_tok;
@@ -456,11 +442,11 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
             parseGenerics(genericsM, res);
             if (res.error) return;
             if (this->current_tok.type == TokenType::LPAREN) {
-                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                auto m_pr = this->func_def_multi(type, std::make_optional(name_tok), genericsM, true, false, modifiers);
                 if (std::holds_alternative<Error*>(m_pr)) return;
                 auto fn = std::get<FuncDefNode*>(m_pr);
                 block.signatures.push_back(
-                    ConceptInfo::FunctionSignature(name_tok, type_list, std::vector<Parameter>(fn->params.begin(), fn->params.end()), genericsM));
+                    ConceptInfo::FunctionSignature(name_tok, type, std::vector<Parameter>(fn->params.begin(), fn->params.end()), genericsM));
                 continue;
             }
         }
@@ -502,23 +488,7 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
                 res.failure(new InvalidSyntaxError("QC-T008: Expected method type in default block", this->current_tok.pos));
                 return;
             }
-            std::vector<Token> type_list;
-            auto parse_one_type_into = [&](Token& out_tok) -> bool {
-                std::string field_type = parseTypeString();
-                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
-                return true;
-            };
-            {
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
+            Token type = Token(TokenType::KEYWORD, parseTypeString(), this->current_tok.pos);
             Token name_tok;
             if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value != "operator") {
                 name_tok = this->current_tok;
@@ -737,14 +707,14 @@ void Parser::fn(std::vector<ConceptInfo::Block>& blockList, ParseResult& res, st
             if (this->current_tok.type == TokenType::LPAREN) {
                 ClassMethodInfo mi;
                 mi.name_tok = name_tok;
-                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                auto m_pr = this->func_def_multi(type, std::make_optional(name_tok), genericsM, true, false, modifiers);
                 if (std::holds_alternative<Error*>(m_pr)) return;
                 auto fn = std::get<FuncDefNode*>(m_pr);
                 mi.params.clear();
                 mi.modifiers = fn->modifiers;
                 mi.params.reserve(fn->params.size());
                 for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
-                mi.return_types = fn->return_types;
+                mi.return_type = fn->return_type;
                 mi.body = fn->body;
                 mi.is_constructor = false;
                 mi.generics = genericsM;
@@ -2883,35 +2853,21 @@ Prs Parser::atom() {
             if (this->current_tok.type == TokenType::RPAREN) paren_depth--;
             this->advance();
         }
-
-        std::vector<Token> return_types;
-
+        Token return_type;
         if (this->current_tok.type == TokenType::ARROW) {
             this->advance();
-            return_types.push_back(Token(TokenType::KEYWORD, parseTypeString(), this->current_tok.pos));
-            this->advance();
-
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                return_types.push_back(Token(TokenType::KEYWORD, parseTypeString(), this->current_tok.pos));
-                this->advance();
-            }
+            return_type = Token(TokenType::KEYWORD, parseTypeString(), this->current_tok.pos);
         }
         this->index = saved_index;
         this->current_tok = this->tokens[this->index];
-
-        auto fn_pr = this->func_def_multi(return_types, std::nullopt, {}, false);
-
+        auto fn_pr = this->func_def_multi(return_type, std::nullopt, {}, false);
         if (std::holds_alternative<Error*>(fn_pr)) return fn_pr;
-
         AnyNode fn_node;
         if (std::holds_alternative<FuncDefNode*>(fn_pr))
             fn_node = std::get<FuncDefNode*>(fn_pr);
         else
             fn_node = std::get<FuncDefNode*>(fn_pr);
-
         if (this->current_tok.type == TokenType::LPAREN) return this->call(fn_node);
-
         return res.success(fn_node);
     } else if (tok.type == TokenType::KEYWORD) {
         AnyNode node = std::monostate{};
@@ -3162,25 +3118,65 @@ Prs Parser::return_stmt() {
         return res.success(new ReturnNode(std::monostate{}, start_pos));
     }
 
-    std::vector<AnyNode> values;
-    values.push_back(res.reg(this->text_unops()));
+    AnyNode value = res.reg(this->text_unops());
     if (res.error) { return res.to_prs(); }
-
-    while (this->current_tok.type == TokenType::COMMA) {
-        this->advance();
-        values.push_back(res.reg(this->text_unops()));
-        if (res.error) return res.to_prs();
-    }
-
     if (this->current_tok.type != TokenType::SEMICOLON) {
         res.failure(new MissingSemicolonError(this->current_tok.pos));
         return res.to_prs();
     }
     this->advance();
-
-    if (values.size() == 1) { return res.success(new ReturnNode(values[0], start_pos)); }
-
-    return res.success(new MultiReturnNode(values, start_pos));
+    return res.success(new ReturnNode(value, start_pos));
+}
+Prs Parser::co_return_stmt() {
+    ParseResult res;
+    Position start_pos = this->current_tok.pos;
+    this->advance();
+    if (this->current_tok.type == TokenType::SEMICOLON) {
+        this->advance();
+        return res.success(new CoReturnNode(std::monostate{}, start_pos));
+    }
+    AnyNode value = res.reg(this->text_unops());
+    if (res.error) { return res.to_prs(); }
+    if (this->current_tok.type != TokenType::SEMICOLON) {
+        res.failure(new MissingSemicolonError(this->current_tok.pos));
+        return res.to_prs();
+    }
+    this->advance();
+    return res.success(new CoReturnNode(value, start_pos));
+}
+Prs Parser::co_yield_stmt() {
+    ParseResult res;
+    Position start_pos = this->current_tok.pos;
+    this->advance();
+    if (this->current_tok.type == TokenType::SEMICOLON) {
+        this->advance();
+        return res.success(new CoYieldNode(std::monostate{}, start_pos));
+    }
+    AnyNode value = res.reg(this->text_unops());
+    if (res.error) { return res.to_prs(); }
+    if (this->current_tok.type != TokenType::SEMICOLON) {
+        res.failure(new MissingSemicolonError(this->current_tok.pos));
+        return res.to_prs();
+    }
+    this->advance();
+    return res.success(new CoYieldNode(value, start_pos));
+}
+Prs Parser::co_await_stmt() {
+    ParseResult res;
+    Position start_pos = this->current_tok.pos;
+    this->advance();
+    if (this->current_tok.type == TokenType::SEMICOLON) {
+        this->advance();
+        return res.success(new CoAwaitNode(std::monostate{}, start_pos));
+    }
+    AnyNode value = res.reg(this->text_unops());
+    if (res.error) { return res.to_prs(); }
+    if (this->current_tok.type != TokenType::SEMICOLON) {
+        res.failure(new MissingSemicolonError(this->current_tok.pos));
+        return res.to_prs();
+    }
+    this->advance();
+    return res.success(new CoAwaitNode(value, start_pos));
 }
 Prs Parser::assignment_expr() {
     ParseResult res;
@@ -3256,19 +3252,7 @@ Parameter Parser::parse_parameter(bool type_only = false) {
         this->advance();
         if (this->current_tok.type == TokenType::ARROW) {
             this->advance();
-            if (this->current_tok.type == TokenType::LPAREN) {
-                this->advance();
-                while (true) {
-                    sig.return_types.push_back(this->parse_parameter(true).type);
-                    if (this->current_tok.type != TokenType::COMMA) break;
-                    this->advance();
-                }
-                if (this->current_tok.type != TokenType::RPAREN) { throw new InvalidSyntaxError("QC-S059: Expected ')'", this->current_tok.pos); }
-                this->advance();
-            } else {
-                auto temp_p = this->parse_parameter(true);
-                sig.return_types.push_back(temp_p.type);
-            }
+            sig.return_type = Token(TokenType::IDENTIFIER, this->parseTypeString(), this->current_tok.pos);
         }
         p.signature = sig;
     } else {
@@ -3310,7 +3294,7 @@ Parameter Parser::parse_parameter(bool type_only = false) {
     }
     return p;
 }
-Prs Parser::func_def_multi(std::vector<Token> return_types, std::optional<Token> func_name, std::vector<GenericType> generics, bool keep,
+Prs Parser::func_def_multi(Token return_type, std::optional<Token> func_name, std::vector<GenericType> generics, bool keep,
                            bool is_volatile, std::vector<Token> modifiers) {
     ParseResult res;
     std::vector<GenericType> old_generics = this->current_generics;
@@ -3376,7 +3360,7 @@ Prs Parser::func_def_multi(std::vector<Token> return_types, std::optional<Token>
             std::list<Parameter> params_list((params.begin()), (params.end()));
             std::vector<AnyNode> body;
             body.emplace_back(std::monostate{});
-            return res.success(new FuncDefNode(return_types, func_name, params_list, new StatementsNode(body), currentNamespace, this->in_extern,
+            return res.success(new FuncDefNode(return_type, func_name, params_list, new StatementsNode(body), currentNamespace, this->in_extern,
                                                this->in_foreign, generics, is_volatile, true, modifiers));
         }
         res.failure(new InvalidSyntaxError("QC-S003: Expected '{' to start function body", this->current_tok.pos));
@@ -3419,7 +3403,7 @@ Prs Parser::func_def_multi(std::vector<Token> return_types, std::optional<Token>
     this->advance();
     std::list<Parameter> params_list((params.begin()), (params.end()));
     this->current_generics = old_generics;
-    return res.success(new FuncDefNode(return_types, func_name, params_list, body, currentNamespace, this->in_extern, this->in_foreign, generics,
+    return res.success(new FuncDefNode(return_type, func_name, params_list, body, currentNamespace, this->in_extern, this->in_foreign, generics,
                                        is_volatile, false, modifiers, is_override));
 }
 Prs Parser::foreach_stmt() {
@@ -3730,7 +3714,7 @@ void Parser::parse_user_type(ParseResult& res) {
                         mi.name_tok = ctor_name;
                         mi.params.clear();
                         mi.params = params;
-                        mi.return_types = {};
+                        mi.return_type = Token();
                         mi.body = nullptr;
                         mi.is_constructor = true;
                         mi.access = access;
@@ -3773,7 +3757,7 @@ void Parser::parse_user_type(ParseResult& res) {
                     mi.name_tok = ctor_name;
                     mi.params.clear();
                     mi.params = params;
-                    mi.return_types = {};
+                    mi.return_type = Token();
                     mi.body = body;
                     mi.is_constructor = true;
                     mi.access = access;
@@ -3792,23 +3776,7 @@ void Parser::parse_user_type(ParseResult& res) {
                 res.failure(new InvalidSyntaxError("QC-T004: Expected type or constructor in class body", this->current_tok.pos));
                 return;
             }
-            std::vector<Token> type_list;
-            auto parse_one_type_into = [&](Token& out_tok) -> bool {
-                std::string field_type = parseTypeString();
-                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
-                return true;
-            };
-            {
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
+            Token type = Token(TokenType::KEYWORD, parseTypeString(), this->current_tok.pos);
             Token name_tok;
             if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value != "operator") {
                 name_tok = this->current_tok;
@@ -4041,13 +4009,13 @@ void Parser::parse_user_type(ParseResult& res) {
                         }
                     }
                 }
-                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                auto m_pr = this->func_def_multi(type, std::make_optional(name_tok), genericsM, true, false, modifiers);
                 if (std::holds_alternative<Error*>(m_pr)) return;
                 auto fn = std::get<FuncDefNode*>(m_pr);
                 mi.params.clear();
                 mi.params.reserve(fn->params.size());
                 for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
-                mi.return_types = fn->return_types;
+                mi.return_type = fn->return_type;
                 mi.body = fn->body;
                 mi.is_constructor = false;
                 mi.is_final = is_final_method;
@@ -4061,11 +4029,7 @@ void Parser::parse_user_type(ParseResult& res) {
                 info.classMethods.push_back(mi);
                 continue;
             }
-            if (type_list.size() != 1) {
-                res.failure(new InvalidSyntaxError("QC-T006: Class fields cannot have multiple types", name_tok.pos));
-                return;
-            }
-            std::string field_type = type_list[0].value;
+            std::string field_type = type.value;
             while (this->current_tok.type == TokenType::LBRACKET) {
                 this->advance();
                 field_type += "[";
@@ -4201,23 +4165,7 @@ void Parser::parse_user_type(ParseResult& res) {
                 res.failure(new InvalidSyntaxError("QC-T004: Expected type in bitset body", this->current_tok.pos));
                 return;
             }
-            std::vector<Token> type_list;
-            auto parse_one_type_into = [&](Token& out_tok) -> bool {
-                std::string field_type = parseTypeString();
-                out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
-                return true;
-            };
-            {
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Token t;
-                if (!parse_one_type_into(t)) return;
-                type_list.push_back(t);
-            }
+            Token type = Token(TokenType::KEYWORD, this->parseTypeString(), this->current_tok.pos);
             Token name_tok;
             if (this->current_tok.type == TokenType::IDENTIFIER) {
                 name_tok = this->current_tok;
@@ -4232,13 +4180,13 @@ void Parser::parse_user_type(ParseResult& res) {
             if (this->current_tok.type == TokenType::LPAREN) {
                 ClassMethodInfo mi;
                 mi.name_tok = name_tok;
-                auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                auto m_pr = this->func_def_multi(type, std::make_optional(name_tok), genericsM, true, false, modifiers);
                 if (std::holds_alternative<Error*>(m_pr)) return;
                 auto fn = std::get<FuncDefNode*>(m_pr);
                 mi.params.clear();
                 mi.params.reserve(fn->params.size());
                 for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
-                mi.return_types = fn->return_types;
+                mi.return_type = fn->return_type;
                 mi.body = fn->body;
                 mi.generics = genericsM;
                 mi.is_constructor = false;
@@ -4246,11 +4194,7 @@ void Parser::parse_user_type(ParseResult& res) {
                 info.classMethods.push_back(mi);
                 continue;
             }
-            if (type_list.size() != 1) {
-                res.failure(new InvalidSyntaxError("QC-T006: Bitset fields cannot have multiple types", name_tok.pos));
-                return;
-            }
-            std::string field_type = type_list[0].value;
+            std::string field_type = type.value;
             while (this->current_tok.type == TokenType::LBRACKET) {
                 this->advance();
                 field_type += "[";
@@ -4754,28 +4698,21 @@ Prs Parser::statement() {
     }
     if (tok.type == TokenType::KEYWORD && tok.value == "fn") {
         this->advance();
-
         if (this->current_tok.type != TokenType::LPAREN) {
             res.failure(new InvalidSyntaxError("QC-S056: Expected '(' after 'fn'", this->current_tok.pos));
             return res.to_prs();
         }
-
         auto saved_index = this->index;
-
         int paren_depth = 1;
         this->advance();
-
         while (paren_depth > 0 && this->current_tok.type != TokenType::EOFT) {
             if (this->current_tok.type == TokenType::LPAREN) paren_depth++;
             if (this->current_tok.type == TokenType::RPAREN) paren_depth--;
             this->advance();
         }
-
-        std::vector<Token> return_types;
-
+        Token return_type;
         if (this->current_tok.type == TokenType::ARROW) {
             this->advance();
-
             if (this->current_tok.type != TokenType::KEYWORD && this->current_tok.type != TokenType::IDENTIFIER &&
                 std::none_of(this->current_generics.begin(), this->current_generics.end(),
                              [this](GenericType t) { return t.name == this->current_tok.value; })) {
@@ -4785,31 +4722,14 @@ Prs Parser::statement() {
             Token saved_tok = this->current_tok;
             std::string type_str = parseTypeString();
             saved_tok.value = type_str;
-            return_types.push_back(saved_tok);
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                if (this->current_tok.type != TokenType::KEYWORD && this->current_tok.type != TokenType::IDENTIFIER &&
-                    std::none_of(this->current_generics.begin(), this->current_generics.end(),
-                                 [this](GenericType t) { return t.name == this->current_tok.value; })) {
-                    res.failure(new InvalidSyntaxError("QC-T002: Expected return type after ','", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                Token saved_tok = this->current_tok;
-                std::string type_str = parseTypeString();
-                saved_tok.value = type_str;
-                return_types.push_back(saved_tok);
-            }
+            return_type = saved_tok;
         } else {
-            return_types.push_back(Token(TokenType::KEYWORD, "void", tok.pos));
+            return_type = Token(TokenType::KEYWORD, "void", tok.pos);
         }
-
         this->index = saved_index;
         this->current_tok = this->tokens[this->index];
-
-        auto fn_pr = this->func_def_multi(return_types, std::nullopt, {}, false);
-
+        auto fn_pr = this->func_def_multi(return_type, std::nullopt, {}, false);
         if (std::holds_alternative<Error*>(fn_pr)) return fn_pr;
-
         AnyNode fn_node;
         if (std::holds_alternative<FuncDefNode*>(fn_pr))
             fn_node = std::get<FuncDefNode*>(fn_pr);
@@ -4869,6 +4789,9 @@ Prs Parser::statement() {
         return result;
     }
     if (tok.type == TokenType::KEYWORD && tok.value == "return") { return this->return_stmt(); }
+    if (tok.type == TokenType::KEYWORD && tok.value == "co_return") { return this->co_return_stmt(); }
+    if (tok.type == TokenType::KEYWORD && tok.value == "co_yield") { return this->co_yield_stmt(); }
+    if (tok.type == TokenType::KEYWORD && tok.value == "co_await") { return this->co_await_stmt(); }
     if (tok.type == TokenType::KEYWORD && tok.value == "break") {
         this->advance();
         AnyNode expr;
@@ -5467,23 +5390,7 @@ Prs Parser::statement() {
                         res.failure(new InvalidSyntaxError("QC-T009: Expected method return type(s)", this->current_tok.pos));
                         return res.to_prs();
                     }
-                    std::vector<Token> type_list;
-                    auto parse_one_type_into = [&](Token& out_tok) -> bool {
-                        std::string field_type = parseTypeString();
-                        out_tok = Token(TokenType::KEYWORD, field_type, this->current_tok.pos);
-                        return true;
-                    };
-                    {
-                        Token t;
-                        if (!parse_one_type_into(t)) return res.to_prs();
-                        type_list.push_back(t);
-                    }
-                    while (this->current_tok.type == TokenType::COMMA) {
-                        this->advance();
-                        Token t;
-                        if (!parse_one_type_into(t)) return res.to_prs();
-                        type_list.push_back(t);
-                    }
+                    Token type =  Token(TokenType::KEYWORD, this->parseTypeString(), this->current_tok.pos);
                     Token name_tok;
                     if (this->current_tok.type == TokenType::IDENTIFIER && this->current_tok.value != "operator") {
                         name_tok = this->current_tok;
@@ -5706,14 +5613,14 @@ Prs Parser::statement() {
                     if (this->current_tok.type == TokenType::LPAREN) {
                         ClassMethodInfo mi;
                         mi.name_tok = name_tok;
-                        auto m_pr = this->func_def_multi(type_list, std::make_optional(name_tok), genericsM, true, false, modifiers);
+                        auto m_pr = this->func_def_multi(type, std::make_optional(name_tok), genericsM, true, false, modifiers);
                         if (std::holds_alternative<Error*>(m_pr)) return m_pr;
                         auto fn = std::get<FuncDefNode*>(m_pr);
                         mi.params.clear();
                         mi.modifiers = fn->modifiers;
                         mi.params.reserve(fn->params.size());
                         for (auto it = fn->params.begin(); it != fn->params.end(); ++it) { mi.params.push_back(*it); }
-                        mi.return_types = fn->return_types;
+                        mi.return_type = fn->return_type;
                         mi.body = fn->body;
                         mi.is_constructor = false;
                         mi.generics = genericsM;
@@ -5751,39 +5658,7 @@ Prs Parser::statement() {
             res.failure(new InvalidSyntaxError("QC-S100: Expected '(' after function name", this->current_tok.pos));
             return res.to_prs();
         }
-        std::vector<Token> return_types = {type_tok};
-        if (this->current_tok.type == TokenType::COMMA) {
-            size_t peek_idx = this->index + 1;
-            bool is_multi_return = false;
-            if (peek_idx < tokens.size()) {
-                Token peek = tokens[peek_idx];
-                if (peek.type == TokenType::KEYWORD) {
-                    is_multi_return = true;
-                } else if (peek.type == TokenType::IDENTIFIER) {
-                    size_t saved = this->index;
-                    Token saved_cur = this->current_tok;
-                    this->advance();
-                    auto peek_qual = this->try_parse_qualified_name();
-                    if (peek_qual.has_value()) {
-                        std::string base = *peek_qual;
-                        size_t lc = base.rfind("::");
-                        if (lc != std::string::npos) base = base.substr(lc + 2);
-                        is_multi_return = (find_type(base) != nullptr || is_known_type(*peek_qual));
-                    }
-                    this->index = saved;
-                    this->current_tok = saved_cur;
-                }
-            }
-            if (is_multi_return) {
-                while (this->current_tok.type == TokenType::COMMA) {
-                    this->advance();
-                    Position next_pos = this->current_tok.pos;
-                    std::string next_str = parseTypeString();
-                    if (next_str.empty()) return res.to_prs();
-                    return_types.push_back(Token(TokenType::KEYWORD, next_str, next_pos));
-                }
-            }
-        }
+        Token return_type = type_tok;
         if (this->current_tok.type == TokenType::LBRACE) {
             this->advance();
             ParseResult res2;
@@ -5842,79 +5717,11 @@ Prs Parser::statement() {
         parseGenerics(genericsM, res);
         if (res.error) return res.to_prs();
         if (this->current_tok.type == TokenType::LPAREN) {
-            auto func_def = res.reg(this->func_def_multi(return_types, name_tok, genericsM, false, is_volatile, modifiers));
+            auto func_def = res.reg(this->func_def_multi(return_type, name_tok, genericsM, false, is_volatile, modifiers));
             if (res.error) return res.to_prs();
             return res.success(func_def);
         }
         if (is_volatile) { type_tok.value = "volatile " + type_tok.value; }
-        if (this->current_tok.type == TokenType::COMMA) {
-            std::vector<Token> var_names = {name_tok};
-            std::vector<Token> var_types = {type_tok};
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Position next_pos = this->current_tok.pos;
-                std::string next_str = parseTypeString();
-                if (next_str.empty()) return res.to_prs();
-                var_types.push_back(Token(TokenType::KEYWORD, next_str, next_pos));
-                if (this->current_tok.type != TokenType::IDENTIFIER) {
-                    res.failure(new InvalidSyntaxError("QC-S085: Expected identifier", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                var_names.push_back(this->current_tok);
-                this->advance();
-            }
-            if (this->current_tok.type != TokenType::EQ) {
-                res.failure(new InvalidSyntaxError("QC-S101: Expected '=' in multi-variable declaration", name_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-            AnyNode value = res.reg(this->qout_expr());
-            if (res.error) return res.to_prs();
-            if (this->current_tok.type != TokenType::SEMICOLON) {
-                res.failure(new MissingSemicolonError(this->current_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-            if (var_types.size() != var_names.size()) {
-                res.failure(new InvalidSyntaxError("QC-T011: Number of types must match number of variables", var_names[0].pos));
-                return res.to_prs();
-            }
-            return res.success(new MultiVarDeclNode(is_const, var_types, var_names, value));
-        }
-        if (return_types.size() > 1) {
-            std::vector<Token> var_names = {name_tok};
-            std::vector<Token> var_types = {type_tok};
-            while (this->current_tok.type == TokenType::COMMA) {
-                this->advance();
-                Position next_pos = this->current_tok.pos;
-                std::string next_str = parseTypeString();
-                if (next_str.empty()) return res.to_prs();
-                var_types.push_back(Token(TokenType::KEYWORD, next_str, next_pos));
-                if (this->current_tok.type != TokenType::IDENTIFIER) {
-                    res.failure(new InvalidSyntaxError("QC-S085: Expected identifier", this->current_tok.pos));
-                    return res.to_prs();
-                }
-                var_names.push_back(this->current_tok);
-                this->advance();
-            }
-            if (this->current_tok.type != TokenType::EQ) {
-                res.failure(new InvalidSyntaxError("QC-S101: Expected '=' in multi-variable declaration", name_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-            AnyNode value = res.reg(this->qout_expr());
-            if (res.error) return res.to_prs();
-            if (this->current_tok.type != TokenType::SEMICOLON) {
-                res.failure(new MissingSemicolonError(this->current_tok.pos));
-                return res.to_prs();
-            }
-            this->advance();
-            if (var_types.size() != var_names.size()) {
-                res.failure(new InvalidSyntaxError("QC-T011: Number of types must match number of variables", var_names[0].pos));
-                return res.to_prs();
-            }
-            return res.success(new MultiVarDeclNode(is_const, var_types, var_names, value));
-        }
         if (is_array) {
             AnyNode value;
             if (this->current_tok.type == TokenType::EQ) {
@@ -5995,10 +5802,6 @@ Aer Parser::parse() {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, FuncDefNode*>) {
                     if (arg->name_tok.has_value() && arg->name_tok->value == entrypointName) {
-                        if (arg->return_types.empty() || arg->return_types[0].value != "int") {
-                            std::string actual = arg->return_types.empty() ? "void" : arg->return_types[0].value;
-                            throw InvalidSyntaxError("QC-S104: the entrypoint must return int, not " + actual, get_pos(arg));
-                        }
                         if (!arg->params.empty() && (arg->params.front().type.value != "string[]" &&
                                                      ((((arg->params.size())) == 2 &&
                                                        (arg->params.front().type.value != "int" || arg->params.back().type.value != "char**"))))) {

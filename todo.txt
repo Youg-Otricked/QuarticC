@@ -1,15 +1,14 @@
+fully find al labels in a function, not just top-level.
+void generics as in CoroutineFrame<void>
+captures
 finish fmt
 unamed unions
 include-zig:
 typeinfo????
-bitfields
 #include<zig>
 comptime in include zig.
 coroutines:
-Type { expr } in concepts e.g.
-int { 1 + 1 }
-And type must ==.
-co_await
+co_return, co_await
 misc:
 variadic tuples / structs / generics:
 (...): can recieve any tuple (1, 2, 3, 4, 1, "hello", 0.0f), sizeof... gets length.

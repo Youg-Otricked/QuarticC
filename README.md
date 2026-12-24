@@ -126,7 +126,7 @@ Unlike semantic versioning, QuarticC versions describe the scale and category of
 
 # Development Status
 
-Current Version: x1.5.4 = "Deprecations, Formatter, More STL, Debug Symbols,Other QOL"
+Current Version: x1.6.0p6 = "Deprecations, Coroutines"
 
 # Current Version Highlights
 
@@ -138,10 +138,10 @@ Major
 └─ 1.0
 
 Moderate
-└─ The road to Zig Translate & CoRoutines
+└─ CoRoutines
 
 Minor
-└─ Concept Returns 
+└─ Deprecate Multi Return
 
 Patch
 └─ N/A

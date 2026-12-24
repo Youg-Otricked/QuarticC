@@ -1,7 +1,2 @@
-Translation:
-Unnamed / anonymous unions
-C Translation:
-Improve with anon unions.
-Zig Translation:
 Bitfields, update Align/Offset of for bitfields
 #include <zig> (no comptime yet. All thats left: bitfields, more intrinsics, while and stuff hell for translation as expr statements, error translation)

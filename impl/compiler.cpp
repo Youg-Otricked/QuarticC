@@ -407,7 +407,7 @@ ConceptInfo LLVMCompiler::generateGenericConcept(std::string conceptName, UserTy
         namespaceStack.push_back(conceptInfo.namespace_path.substr(start));
     }
     auto substituteSignature = [&](ConceptInfo::FunctionSignature sig) -> ConceptInfo::FunctionSignature {
-        for (auto& retToken : sig.return_types) { retToken.value = substituteGenerics(retToken.value); }
+        sig.return_type.value = substituteGenerics(sig.return_type.value);
         for (auto& param : sig.params) { param.type.value = substituteGenerics(param.type.value); }
         return sig;
     };
@@ -419,7 +419,7 @@ ConceptInfo LLVMCompiler::generateGenericConcept(std::string conceptName, UserTy
     };
     auto substituteMethodInfo = [&](ClassMethodInfo method) -> ClassMethodInfo {
         for (auto& param : method.params) { param.type.value = substituteGenerics(param.type.value); }
-        for (auto& ret : method.return_types) { ret.value = substituteGenerics(ret.value); }
+        method.return_type.value = substituteGenerics(method.return_type.value);
         return method;
     };
     ConceptInfo specializedConcept;
@@ -644,22 +644,22 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         llvm::FunctionType* baseFuncTy = nullptr;
         bool savedDeducingReturn = deducingReturn;
         std::string savedRetConcept = returnConcept;
-        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+        if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
             deducingReturn = true;
-            returnConcept = method.return_types[0].value;
-            baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+            returnConcept = method.return_type.value;
+            baseFuncTy = llvmFuncTypeFor(Token(method.return_type.type, "void", method.return_type.pos), method.params);
         } else {
             deducingReturn = false;
             returnConcept = "";
-            baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+            baseFuncTy = llvmFuncTypeFor(method.return_type, method.params);
         }
         for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
         llvm::FunctionType* fnTy = llvm::FunctionType::get(baseFuncTy->getReturnType(), paramTypes, false);
         llvm::Function* fn = module->getFunction(methodName);
         if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, methodName, module); }
         llvm::SmallVector<llvm::Metadata*, 4> retTypes;
-        for (auto& ret : method.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+        retTypes.push_back(llvm::MDString::get(context, method.return_type.value));
         fn->setMetadata("qc.return_types", llvm::MDNode::get(context, retTypes));
         if (method.is_volatile) {
             fn->addFnAttr(llvm::Attribute::NoInline);
@@ -687,20 +687,20 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         llvm::FunctionType* fnTy = nullptr;
         bool savedDeducingReturn = deducingReturn;
         std::string savedRetConcept = returnConcept;
-        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+        if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
             deducingReturn = true;
-            returnConcept = method.return_types[0].value;
-            fnTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+            returnConcept = method.return_type.value;
+            fnTy = llvmFuncTypeFor({Token(method.return_type.type, "void", method.return_type.pos)}, method.params);
         } else {
             deducingReturn = false;
             returnConcept = "";
-            fnTy = llvmFuncTypeFor(method.return_types, method.params);
+            fnTy = llvmFuncTypeFor(method.return_type, method.params);
         }
         llvm::Function* fn = module->getFunction(mangledName);
         if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, mangledName, module); }
         llvm::SmallVector<llvm::Metadata*, 4> retTypes;
-        for (auto& ret : method.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+        retTypes.push_back(llvm::MDString::get(context, method.return_type.value));
         if (method.is_volatile) {
             fn->addFnAttr(llvm::Attribute::NoInline);
             fn->addFnAttr(llvm::Attribute::OptimizeNone);
@@ -724,10 +724,10 @@ llvm::StructType* LLVMCompiler::generateGenericClass(std::string className, User
         auto& method = classInfo.classMethods[methodIdx];
         bool savedDeducingReturn = deducingReturn;
         std::string savedRetConcept = returnConcept;
-        if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-            userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+        if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
             deducingReturn = true;
-            returnConcept = method.return_types[0].value;
+            returnConcept = method.return_type.value;
         } else {
             deducingReturn = false;
             returnConcept = "";
@@ -1657,20 +1657,20 @@ void LLVMCompiler::createUserTypes() {
             llvm::FunctionType* fnTy = nullptr;
             bool savedDeducingReturn = deducingReturn;
             std::string savedRetConcept = returnConcept;
-            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
                 deducingReturn = true;
-                returnConcept = method.return_types[0].value;
-                fnTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+                returnConcept = method.return_type.value;
+                fnTy = llvmFuncTypeFor({Token(method.return_type.type, "void", method.return_type.pos)}, method.params);
             } else {
                 deducingReturn = false;
                 returnConcept = "";
-                fnTy = llvmFuncTypeFor(method.return_types, method.params);
+                fnTy = llvmFuncTypeFor(method.return_type, method.params);
             }
             llvm::Function* fn = module->getFunction(mangledName);
             if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, mangledName, module); }
             llvm::SmallVector<llvm::Metadata*, 4> retTypes;
-            for (auto& ret : method.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+            retTypes.push_back(llvm::MDString::get(context, method.return_type.value));
             if (method.is_volatile) {
                 fn->addFnAttr(llvm::Attribute::NoInline);
                 fn->addFnAttr(llvm::Attribute::OptimizeNone);
@@ -1708,15 +1708,15 @@ void LLVMCompiler::createUserTypes() {
             llvm::FunctionType* baseFuncTy = nullptr;
             bool savedDeducingReturn = deducingReturn;
             std::string savedRetConcept = returnConcept;
-            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
                 deducingReturn = true;
-                returnConcept = method.return_types[0].value;
-                baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+                returnConcept = method.return_type.value;
+                baseFuncTy = llvmFuncTypeFor({Token(method.return_type.type, "void", method.return_type.pos)}, method.params);
             } else {
                 deducingReturn = false;
                 returnConcept = "";
-                baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+                baseFuncTy = llvmFuncTypeFor(method.return_type, method.params);
             }
             if (!baseFuncTy) return;
             for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
@@ -1724,7 +1724,7 @@ void LLVMCompiler::createUserTypes() {
             llvm::Function* fn = module->getFunction(methodName);
             if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, methodName, module); }
             llvm::SmallVector<llvm::Metadata*, 4> retTypes;
-            for (auto& ret : method.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+            retTypes.push_back(llvm::MDString::get(context, method.return_type.value));
             if (method.is_volatile) {
                 fn->addFnAttr(llvm::Attribute::NoInline);
                 fn->addFnAttr(llvm::Attribute::OptimizeNone);
@@ -1775,15 +1775,15 @@ void LLVMCompiler::createUserTypes() {
             llvm::FunctionType* baseFuncTy = nullptr;
             bool savedDeducingReturn = deducingReturn;
             std::string savedRetConcept = returnConcept;
-            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
                 deducingReturn = true;
-                returnConcept = method.return_types[0].value;
-                baseFuncTy = llvmFuncTypeFor({Token(method.return_types[0].type, "void", method.return_types[0].pos)}, method.params);
+                returnConcept = method.return_type.value;
+                baseFuncTy = llvmFuncTypeFor({Token(method.return_type.type, "void", method.return_type.pos)}, method.params);
             } else {
                 deducingReturn = false;
                 returnConcept = "";
-                baseFuncTy = llvmFuncTypeFor(method.return_types, method.params);
+                baseFuncTy = llvmFuncTypeFor(method.return_type, method.params);
             }
             if (!baseFuncTy) return;
             for (auto* paramTy : baseFuncTy->params()) { paramTypes.push_back(paramTy); }
@@ -1791,7 +1791,7 @@ void LLVMCompiler::createUserTypes() {
             llvm::Function* fn = module->getFunction(methodName);
             if (!fn) { fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, methodName, module); }
             llvm::SmallVector<llvm::Metadata*, 4> retTypes;
-            for (auto& ret : method.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+            retTypes.push_back(llvm::MDString::get(context, method.return_type.value));
             if (method.is_volatile) {
                 fn->addFnAttr(llvm::Attribute::NoInline);
                 fn->addFnAttr(llvm::Attribute::OptimizeNone);
@@ -1865,18 +1865,14 @@ static ParamTypeInfo toTypeInfo(const Parameter& p) {
     out.name = p.name;
     if (p.signature.has_value()) {
         ParamTypeInfo::FunctionSignature sig;
-
-        sig.return_types = p.signature->return_types;
-
+        sig.return_type = p.signature->return_type;
         sig.params.reserve(p.signature->params.size());
         for (const auto& sub : p.signature->params) { sig.params.push_back(toTypeInfo(sub)); }
-
         out.signature = sig;
     }
-
     return out;
 }
-llvm::FunctionType* LLVMCompiler::llvmFuncTypeForHelper(const std::vector<Token>& returnTypes, const std::vector<ParamTypeInfo>& params) {
+llvm::FunctionType* LLVMCompiler::llvmFuncTypeForHelper(const Token& returnType, const std::vector<ParamTypeInfo>& params) {
     std::vector<llvm::Type*> paramTypes;
     bool is_c_varargs = false;
     for (auto& p : params) {
@@ -1923,45 +1919,24 @@ llvm::FunctionType* LLVMCompiler::llvmFuncTypeForHelper(const std::vector<Token>
             }
         }
     }
-    if (returnTypes.empty()) {
-        llvm::FunctionType* funcTy = llvm::FunctionType::get(builder->getVoidTy(), paramTypes, is_c_varargs);
-        return funcTy;
+    if (returnType.value.empty()) { return llvm::FunctionType::get(builder->getVoidTy(), paramTypes, is_c_varargs); }
+    llvm::Type* retTy = llvmTypeFor(resolveTypeName(returnType.value, false));
+    if (!retTy) {
+        cg_error(returnType.pos, "Failed to get return-type");
+        return nullptr;
     }
-
-    if (returnTypes.size() == 1) {
-        llvm::Type* retTy = llvmTypeFor(resolveTypeName(returnTypes[0].value, false));
-        if (!retTy) {
-            cg_error(returnTypes[0].pos, "Failed to get return-type");
-            return nullptr;
-        }
-        if (retTy->isArrayTy()) { retTy = llvm::PointerType::get(context, 0); }
-
-        return llvm::FunctionType::get(retTy, paramTypes, is_c_varargs);
-    }
-
-    std::vector<llvm::Type*> retTypes;
-    for (auto& rt : returnTypes) {
-        llvm::Type* ty = llvmTypeFor(resolveTypeName(rt.value, false));
-        if (ty->isArrayTy()) { ty = llvm::PointerType::get(context, 0); }
-
-        retTypes.push_back(ty);
-    }
-    llvm::StructType* structTy = llvm::StructType::get(context, retTypes);
-    return llvm::FunctionType::get(structTy, paramTypes, is_c_varargs);
+    if (retTy->isArrayTy()) { retTy = llvm::PointerType::get(context, 0); }
+    return llvm::FunctionType::get(retTy, paramTypes, is_c_varargs);
 }
-llvm::FunctionType* LLVMCompiler::llvmFuncTypeFor(const std::vector<Token>& returnTypes, const std::list<Parameter>& params) {
+llvm::FunctionType* LLVMCompiler::llvmFuncTypeFor(const Token& returnType, const std::vector<Parameter>& params) {
     std::vector<ParamTypeInfo> converted;
-
     for (const auto& p : params) { converted.push_back(toTypeInfo(p)); }
-
-    return llvmFuncTypeForHelper(returnTypes, converted);
+    return llvmFuncTypeForHelper(returnType, converted);
 }
-llvm::FunctionType* LLVMCompiler::llvmFuncTypeFor(const std::vector<Token>& returnTypes, const std::vector<Parameter>& params) {
+llvm::FunctionType* LLVMCompiler::llvmFuncTypeFor(const Token& returnType, const std::list<Parameter>& params) {
     std::vector<ParamTypeInfo> converted;
-
     for (const auto& p : params) { converted.push_back(toTypeInfo(p)); }
-
-    return llvmFuncTypeForHelper(returnTypes, converted);
+    return llvmFuncTypeForHelper(returnType, converted);
 }
 void LLVMCompiler::cg_error(const Position& pos, const std::string& msg, std::string code) {
     errors.emplace_back(msg, pos, false, code);
@@ -2907,6 +2882,20 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
         qcType = qcType.substr(9, qcType.length() - 9);
     }
     qcType = resolveTypeName(qcType, false);
+    if (qcType == "auto") {
+        warn("auto", get_pos(*va),
+             "used implicit variable type. consider using " + getExpressionType((*va)->value_node, false) + " instead, or a equivalent concept",
+             "QC-W009");
+        qcType = getExpressionType((*va)->value_node, false);
+    }
+    if (concepts.contains(qcType)) {
+        if (!proveConceptForType(qcType, getExpressionType((*va)->value_node, false), get_pos(*va), {}, {})) {
+            cg_error(get_pos(*va), "variable deduced type (" + getExpressionType((*va)->value_node, false) + ") fails to prove concept " + qcType,
+                     "QC-S301");
+            return nullptr;
+        }
+        qcType = getExpressionType((*va)->value_node, false);
+    }
     if (!llvmTypeFor(qcType)) return nullptr;
     llvm::DILocalVariable* debugVar = config.debug_symbols && currentSubprogram
                                           ? diBuilder->createAutoVariable(currentSubprogram, name, getDebugFile(get_pos(*va).file_id),
@@ -2914,97 +2903,6 @@ llvm::Value* LLVMCompiler::emitVarAssign(VarAssignNode* const* va) {
                                           : nullptr;
     auto location = config.debug_symbols && currentSubprogram ? llvm::DILocation::get(context, getLineNoFromPos(get_pos(*va)), 0, currentSubprogram)
                                                               : nullptr;
-    if (qcType == "auto") {
-        warn("auto", get_pos(*va), "used implicit variable type", "QC-W009");
-        llvm::Value* rhs = emitExpr((*va)->value_node);
-        if (!rhs) {
-            cg_error((*va)->var_name_tok.pos, "cannot infer type from invalid expression", "QC-T026");
-            return nullptr;
-        }
-
-        llvm::Type* inferredTy = rhs->getType();
-        llvm::AllocaInst* alloc = createEntryAlloca(name, inferredTy);
-        if (config.debug_symbols) insertDebugVar(alloc, debugVar, location);
-        builder->CreateStore(rhs, alloc, isVolatile);
-        std::string fullName = getCurrentNamespace().empty() ? name : getCurrentNamespace() + "::" + name;
-        locals[fullName] = alloc;
-        if (inferredTy->isArrayTy()) {
-            llvm::Type* elemTy = inferredTy;
-            while (elemTy->isArrayTy()) { elemTy = elemTy->getArrayElementType(); }
-            if (elemTy->isIntegerTy(32))
-                arrayTypeStrings[name] = "int";
-            else if (elemTy->isIntegerTy(16))
-                arrayTypeStrings[name] = "short int";
-            else if (elemTy->isIntegerTy(128))
-                arrayTypeStrings[name] = "ai128_t";
-            else if (elemTy->isIntegerTy(64))
-                arrayTypeStrings[name] = "ai64_t";
-            else if (elemTy->isFloatTy())
-                arrayTypeStrings[name] = "float";
-            else if (elemTy->isDoubleTy())
-                arrayTypeStrings[name] = "double";
-            else if (elemTy->isIntegerTy(8))
-                arrayTypeStrings[name] = "char";
-            else if (elemTy->isIntegerTy(1))
-                arrayTypeStrings[name] = "bool";
-            else if (elemTy->isIntegerTy(4))
-                arrayTypeStrings[name] = "nibble";
-            else if (elemTy->isIntegerTy(2))
-                arrayTypeStrings[name] = "qbool";
-        } else {
-            varTypes[fullName] = qcType;
-            volatileVars[fullName] = isVolatile;
-        }
-
-        return nullptr;
-    }
-    if (qcType == "auto[]" || qcType.starts_with("auto[")) {
-        warn("auto", get_pos(*va), "used implicit variable type", "QC-W009");
-        llvm::Value* rhs = emitExpr((*va)->value_node);
-        if (!rhs) {
-            cg_error((*va)->var_name_tok.pos, "cannot infer array type", "QC-T027");
-            return nullptr;
-        }
-
-        llvm::Type* rhsTy = rhs->getType();
-
-        if (!rhsTy->isArrayTy()) {
-            cg_error((*va)->var_name_tok.pos, "auto[] requires array literal", "QC-S139");
-            return nullptr;
-        }
-
-        llvm::AllocaInst* alloc = createEntryAlloca(name, rhsTy);
-        if (config.debug_symbols) insertDebugVar(alloc, debugVar, location);
-        builder->CreateStore(rhs, alloc, isVolatile);
-        name = getCurrentNamespace().empty() ? name : getCurrentNamespace() + "::" + name;
-        locals[name] = alloc;
-        llvm::Type* elemTy = rhsTy->getArrayElementType();
-        if (elemTy->isIntegerTy(32))
-            arrayTypeStrings[name] = "int";
-        else if (elemTy->isIntegerTy(16))
-            arrayTypeStrings[name] = "short int";
-        else if (elemTy->isIntegerTy(128))
-            arrayTypeStrings[name] = "ai128_t";
-        else if (elemTy->isIntegerTy(64))
-            arrayTypeStrings[name] = "ai64_t";
-        else if (elemTy->isFloatTy())
-            arrayTypeStrings[name] = "float";
-        else if (elemTy->isDoubleTy())
-            arrayTypeStrings[name] = "double";
-        else if (elemTy->isIntegerTy(8))
-            arrayTypeStrings[name] = "char";
-        else if (elemTy->isIntegerTy(4))
-            arrayTypeStrings[name] = "nibble";
-        else if (elemTy->isIntegerTy(1))
-            arrayTypeStrings[name] = "bool";
-        else if (elemTy->isIntegerTy(2))
-            arrayTypeStrings[name] = "qbool";
-
-        arrayLengths[name] = rhsTy->getArrayNumElements();
-        volatileVars[name] = isVolatile;
-        return nullptr;
-    }
-
     std::string saved_qc_type = qcType;
     qcType = resolveTypeName(qcType);
     if ((*va)->is_foreign) {
@@ -3947,7 +3845,6 @@ llvm::Value* LLVMCompiler::emitAssignExpr(AssignExprNode* const* asn) {
                 }
                 std::string lhsTypeStr = resolveTypeName(getTupleFieldType(destructure->type, i), false);
                 llvm::Type* destTy = llvmTypeFor(lhsTypeStr);
-                bool lhs_is_u = is_unsigned_type(lhsTypeStr);
                 if (!destTy) return nullptr;
                 llvm::Type* srcTy = rhsVal->getType();
                 if (srcTy != destTy) { rhsVal = castValue(rhsVal, destTy, lhsTypeStr, rhsType, get_pos((*asn)->value)); }
@@ -6491,7 +6388,7 @@ llvm::Value* LLVMCompiler::emitCall(CallNode* const* callPtr) {
         }
         funcName = name;
     } else if (auto* func = std::get_if<FuncDefNode*>(&call.node_to_call)) {
-        fnTy = llvmFuncTypeFor((*func)->return_types, (*func)->params);
+        fnTy = llvmFuncTypeFor((*func)->return_type, (*func)->params);
     }
     if (!fnTy) {
         cg_error(get_pos(&call), "could not determine function type", "QC-T049");
@@ -6664,8 +6561,7 @@ llvm::Value* LLVMCompiler::emitArrAcc(ArrayAccessNode* arrAcc) {
         } else if (arrTy->isArrayTy()) {
             llvm::Value* indexVal = emitExpr(arrAcc->indice);
             if (!indexVal) return nullptr;
-            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {builder->getInt32(0), indexVal},
-                                                              "arr_elem_ptr");
+            llvm::Value* elemPtr = builder->CreateInBoundsGEP(arrTy, arrAlloc, {builder->getInt32(0), indexVal}, "arr_elem_ptr");
             llvm::Type* elemTy = arrTy->getArrayElementType();
             return builder->CreateLoad(elemTy, elemPtr, resolveVolatileVar(name), "arr_elem");
         }
@@ -7280,7 +7176,7 @@ std::string LLVMCompiler::operatorReturnType(const std::string& recvType, const 
     if (t.ends_with("*") || t.ends_with("]")) return "";
     if (!userTypes.contains(baseTypeName(t))) return "";
     ClassMethodInfo* m = findMethodInfo(t, opName, argTypes);
-    if (!m || m->return_types.empty()) return "";
+    if (!m || m->is_constructor) return "";
     auto savedGenerics = currentGenericTypeStrings;
     auto savedNs = namespaceStack;
     std::string cls = baseTypeName(t);
@@ -7310,7 +7206,7 @@ std::string LLVMCompiler::operatorReturnType(const std::string& recvType, const 
         cls = next;
         currentGenericTypeStrings = std::move(nextMap);
     }
-    std::string ret = m->return_types[0].value;
+    std::string ret = m->return_type.value;
     if (ret.ends_with("&") && strip) ret.pop_back();
     ret = resolveTypeName(substituteGenerics(ret), false);
     namespaceStack = std::move(savedNs);
@@ -7801,11 +7697,9 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
             if (classTypes.contains(resolveTypeName(funcName, false))) { return resolveTypeName(funcName, false); }
             if (functionDefs.contains(funcName)) {
                 auto* def = functionDefs[funcName];
-                if (!def->return_types.empty()) {
-                    std::string ret = resolveTypeName(def->return_types[0].value, false);
-                    if (ret.ends_with("&") && strip) ret.pop_back();
-                    return substituteGenerics(ret);
-                }
+                std::string ret = resolveTypeName(def->return_type.value, false);
+                if (ret.ends_with("&") && strip) ret.pop_back();
+                return substituteGenerics(ret);
             }
         }
         std::string calleeType = getExpressionType((*callNode)->node_to_call);
@@ -7828,7 +7722,7 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
         std::vector<std::string> argTypes;
         for (auto& a : (*methCall)->args) argTypes.push_back(getExpressionType(a, false));
         ClassMethodInfo* m = findMethodInfo(baseType, methodName, argTypes);
-        if (!m || m->return_types.empty()) return "unknown";
+        if (!m || m->is_constructor) return "unknown";
         auto savedGenerics = currentGenericTypeStrings;
         auto savedNs = namespaceStack;
         std::string cls = baseTypeName(baseType);
@@ -7858,7 +7752,7 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
             cls = next;
             currentGenericTypeStrings = std::move(nextMap);
         }
-        std::string ret = m->return_types[0].value;
+        std::string ret = m->return_type.value;
         if (ret.ends_with("&") && strip) ret.pop_back();
         ret = resolveTypeName(substituteGenerics(ret), false);
         namespaceStack = std::move(savedNs);
@@ -7910,13 +7804,7 @@ std::string LLVMCompiler::getExpressionType(const AnyNode& node, bool strip) { /
             i++;
         }
         type_string += ") -> ";
-        if (funcDef->return_types.empty())
-            type_string += "void";
-        else
-            for (size_t i = 0; i < funcDef->return_types.size(); i++) {
-                type_string += funcDef->return_types[i].value;
-                if (i + 1 != funcDef->return_types.size()) type_string += ", ";
-            }
+        type_string += funcDef->return_type.value;
         return type_string;
     }
     return "unknown";
@@ -8165,9 +8053,9 @@ llvm::AllocaInst* LLVMCompiler::createEntryAlloca(const std::string& name, llvm:
     const llvm::DataLayout& dl = module->getDataLayout();
     uint64_t sizeInBytes = dl.getTypeAllocSize(ty);
     if (ty->isAggregateType() && sizeInBytes > 64) {
-        builder->CreateMemSetInline(alloc, alloc->getAlign(), builder->getInt8(0), builder->getInt64(sizeInBytes));
+        tmp.CreateMemSetInline(alloc, alloc->getAlign(), builder->getInt8(0), builder->getInt64(sizeInBytes));
     } else {
-        builder->CreateStore(llvm::Constant::getNullValue(ty), alloc);
+        tmp.CreateStore(llvm::Constant::getNullValue(ty), alloc);
     }
     return alloc;
 }
@@ -8193,15 +8081,15 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
         llvm::FunctionType* fTy = nullptr;
         bool savedDeducingReturn = deducingReturn;
         std::string savedRetConcept = returnConcept;
-        if (fn.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(fn.return_types[0].value))) &&
-            userTypes.at(baseTypeName(resolveTypeName(fn.return_types[0].value))).kind == UserTypeKind::Concept) {
+        if (userTypes.contains(baseTypeName(resolveTypeName(fn.return_type.value))) &&
+            userTypes.at(baseTypeName(resolveTypeName(fn.return_type.value))).kind == UserTypeKind::Concept) {
             deducingReturn = true;
-            returnConcept = fn.return_types[0].value;
-            fTy = llvmFuncTypeFor({Token(fn.return_types[0].type, "void", fn.return_types[0].pos)}, fn.params);
+            returnConcept = fn.return_type.value;
+            fTy = llvmFuncTypeFor({Token(fn.return_type.type, "void", fn.return_type.pos)}, fn.params);
         } else {
             deducingReturn = false;
             returnConcept = "";
-            fTy = llvmFuncTypeFor(fn.return_types, fn.params);
+            fTy = llvmFuncTypeFor(fn.return_type, fn.params);
         }
         for (int i = (int)fn.modifiers.size() - 1; i >= 0; --i) {
             Token modTok = fn.modifiers[i];
@@ -8290,15 +8178,15 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
     llvm::FunctionType* fTy = nullptr;
     bool savedDeducingReturn = deducingReturn;
     std::string savedRetConcept = returnConcept;
-    if (fn.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(fn.return_types[0].value))) &&
-        userTypes.at(baseTypeName(resolveTypeName(fn.return_types[0].value))).kind == UserTypeKind::Concept) {
+    if (userTypes.contains(baseTypeName(resolveTypeName(fn.return_type.value))) &&
+        userTypes.at(baseTypeName(resolveTypeName(fn.return_type.value))).kind == UserTypeKind::Concept) {
         deducingReturn = true;
-        returnConcept = fn.return_types[0].value;
-        fTy = llvmFuncTypeFor({Token(fn.return_types[0].type, "void", fn.return_types[0].pos)}, fn.params);
+        returnConcept = fn.return_type.value;
+        fTy = llvmFuncTypeFor({Token(fn.return_type.type, "void", fn.return_type.pos)}, fn.params);
     } else {
         deducingReturn = false;
         returnConcept = "";
-        fTy = llvmFuncTypeFor(fn.return_types, fn.params);
+        fTy = llvmFuncTypeFor(fn.return_type, fn.params);
     }
     if (!fTy) return nullptr;
     llvm::GlobalValue::LinkageTypes linkage = llvm::Function::ExternalLinkage;
@@ -8316,7 +8204,7 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
     llvm::DILocation* oldDebugLoc = builder->getCurrentDebugLocation();
     if (config.debug_symbols && !fn.is_foreign && !fn.is_header) { setupDebugFunction(func, fn.name_tok ? fn.name_tok->value : name, fn.getPos()); }
     llvm::SmallVector<llvm::Metadata*, 4> retTypes;
-    for (auto& ret : fn.return_types) { retTypes.push_back(llvm::MDString::get(context, ret.value)); }
+    retTypes.push_back(llvm::MDString::get(context, fn.return_type.value));
     func->setMetadata("qc.return_types", llvm::MDNode::get(context, retTypes));
     if (fn.is_volatile) {
         func->addFnAttr(llvm::Attribute::NoInline);
@@ -8368,7 +8256,7 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
         locals[param.name.value] = alloca;
         if (param.signature.has_value()) {
             varTypes[param.name.value] = "fn";
-            lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_types, param.signature->params);
+            lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_type, param.signature->params);
         } else {
             std::string t = param.type.value;
             std::string decayed = t;
@@ -8392,23 +8280,17 @@ llvm::Function* LLVMCompiler::emitFuncDef(FuncDefNode& fn) {
     emitStmt(fn.body);
 
     if (!builder->GetInsertBlock()->hasTerminator()) {
-        if (fn.is_multi_return()) {
-            warn("missing-return", fn.getPos(), "control reaches end of non-void function without return", "QC-W017");
-            llvm::Type* retTy = fTy->getReturnType();
-            builder->CreateRet(llvm::ConstantAggregateZero::get(retTy));
+        llvm::Type* retTy = fTy->getReturnType();
+        if (retTy->isVoidTy()) {
+            builder->CreateRetVoid();
         } else {
-            llvm::Type* retTy = fTy->getReturnType();
-            if (retTy->isVoidTy()) {
-                builder->CreateRetVoid();
+            warn("missing-return", fn.getPos(), "control reaches end of non-void function without return", "QC-W017");
+            if (retTy->isIntegerTy()) {
+                builder->CreateRet(llvm::ConstantInt::get(retTy, 0));
+            } else if (retTy->isFloatingPointTy()) {
+                builder->CreateRet(llvm::ConstantFP::get(retTy, 0.0));
             } else {
-                warn("missing-return", fn.getPos(), "control reaches end of non-void function without return", "QC-W017");
-                if (retTy->isIntegerTy()) {
-                    builder->CreateRet(llvm::ConstantInt::get(retTy, 0));
-                } else if (retTy->isFloatingPointTy()) {
-                    builder->CreateRet(llvm::ConstantFP::get(retTy, 0.0));
-                } else {
-                    builder->CreateRet(llvm::ConstantAggregateZero::get(retTy));
-                }
+                builder->CreateRet(llvm::ConstantAggregateZero::get(retTy));
             }
         }
     }
@@ -8434,54 +8316,6 @@ std::string LLVMCompiler::lambdaName() {
     static int counter = 0;
     return "__lambda_" + std::to_string(counter++);
 }
-void LLVMCompiler::emitMultiRet(MultiReturnNode* mret) {
-    setDebugLocation(mret->getPos());
-    llvm::Type* retTy = currentFunction->getReturnType();
-    if (!retTy->isStructTy()) {
-        cg_error(mret->pos, "multi-return in non-multi-return function", "QC-S262");
-        return;
-    }
-    emitDefersDownTo(0);
-    llvm::Value* agg = llvm::ConstantAggregateZero::get(retTy);
-    llvm::StructType* retStructTy = llvm::cast<llvm::StructType>(retTy);
-    for (size_t i = 0; i < mret->values.size(); ++i) {
-        llvm::Value* val = nullptr;
-        if (auto varAccess = std::get_if<VarAccessNode*>(&mret->values[i])) {
-            std::string name = (*varAccess)->var_name_tok.value;
-            llvm::Value* alloc = getVarAddress(name);
-            if (alloc) {
-                llvm::Type* allocatedTy = getPointeeType(name);
-                if (allocatedTy->isArrayTy()) { val = builder->CreateBitCast(alloc, llvm::PointerType::get(context, 0), "array_ret_ptr"); }
-            }
-        }
-        if (this->returnsRef(i)) { val = this->emitLValue(mret->values[i]); }
-        if (!val) { val = emitExpr(mret->values[i]); }
-        if (!val) return;
-        llvm::Type* srcTy = val->getType();
-        llvm::Type* destTy = retStructTy->getElementType(i);
-        if (!isUnionType(srcTy)) {
-            std::string unionName;
-            if (isUnionType(destTy, &unionName)) {
-                int tag = findUnionVariantTag(unionName, val);
-                if (tag == -1) {
-                    cg_error(mret->pos, "return value doesn't match union variant", "QC-S263");
-                    return;
-                }
-
-                llvm::Value* unionVal = llvm::ConstantAggregateZero::get(destTy);
-                unionVal = builder->CreateInsertValue(unionVal, builder->getInt32(tag), 0);
-                unionVal = storeUnionPayload(val, unionVal, llvm::cast<llvm::StructType>(destTy));
-                srcTy = destTy;
-                if (tag != 0) emitErrdefers();
-                break;
-            }
-        }
-        agg = builder->CreateInsertValue(agg, val, i);
-    }
-
-    builder->CreateRet(agg);
-    return;
-}
 void LLVMCompiler::emitRet(ReturnNode* ret) {
     setDebugLocation(ret->getPos());
     emitDefersDownTo(0);
@@ -8503,9 +8337,7 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
         for (auto [oldArg, newArg] : llvm::zip(dummyFn->args(), realFn->args())) { oldArg.replaceAllUsesWith(&newArg); }
         functions[fnName] = realFn;
         functionSignatures[fnName].type = realFTy;
-        if (functionDefs.contains(fnName) && functionDefs[fnName] && functionDefs[fnName]->return_types.size() != 0) {
-            functionDefs[fnName]->return_types[0].value = returnType;
-        }
+        if (functionDefs.contains(fnName) && functionDefs[fnName]) { functionDefs[fnName]->return_type.value = returnType; }
         dummyFn->eraseFromParent();
         deducingReturn = false;
         returnConcept.clear();
@@ -8618,38 +8450,6 @@ void LLVMCompiler::emitRet(ReturnNode* ret) {
         }
     }
     builder->CreateRet(v);
-    return;
-}
-void LLVMCompiler::emitMultiVar(MultiVarDeclNode* mv) {
-    setDebugLocation(mv->getPos());
-    llvm::Value* callVal = emitExpr(mv->value);
-    if (!callVal) {
-        cg_error(mv->var_names[0].pos, "failed to compile multi-var initializer", "QC-S266");
-        return;
-    }
-
-    llvm::Type* retTy = callVal->getType();
-    if (!retTy->isStructTy() || retTy->getStructNumElements() != mv->var_names.size()) {
-        cg_error(mv->var_names[0].pos, "multi-return arity/type mismatch", "QC-T055");
-        return;
-    }
-
-    for (size_t i = 0; i < mv->var_names.size(); ++i) {
-        llvm::Value* field = builder->CreateExtractValue(callVal, i);
-        std::string name = mv->var_names[i].value;
-        std::string typeStr = mv->type_toks[i].value;
-        if (typeStr.find("[]") != std::string::npos) {
-            std::string baseType = typeStr;
-            while (baseType.ends_with("[]")) { baseType = baseType.substr(0, baseType.length() - 2); }
-            arrayTypeStrings[name] = baseType;
-        }
-        llvm::Type* destTy = llvmTypeFor(typeStr);
-        llvm::AllocaInst* alloc = createEntryAlloca(name, destTy);
-        builder->CreateStore(field, alloc);
-        std::string fullName = getCurrentNamespace().empty() ? name : getCurrentNamespace() + "::" + name;
-        locals[fullName] = alloc;
-    }
-
     return;
 }
 void LLVMCompiler::emitIf(IfNode* if_node) {
@@ -9886,12 +9686,8 @@ void LLVMCompiler::emitStmt(AnyNode node, llvm::Value** stmt_out) {
     }
     if (auto proves = safe_get<ProvesNode>(node)) {
         emitProves(proves);
-    } else if (auto mret = safe_get<MultiReturnNode>(node)) {
-        emitMultiRet(mret);
     } else if (auto ret = safe_get<ReturnNode>(node)) {
         emitRet(ret);
-    } else if (auto mv = safe_get<MultiVarDeclNode>(node)) {
-        emitMultiVar(mv);
     } else if (auto if_node = safe_get<IfNode>(node)) {
         emitIf(if_node);
     } else if (auto while_node = safe_get<WhileNode>(node)) {
@@ -10190,10 +9986,10 @@ std::vector<CTError> LLVMCompiler::compile(
             }
             bool savedDeducingReturn = deducingReturn;
             std::string savedRetConcept = returnConcept;
-            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
                 deducingReturn = true;
-                returnConcept = method.return_types[0].value;
+                returnConcept = method.return_type.value;
             } else {
                 deducingReturn = false;
                 returnConcept = "";
@@ -10274,7 +10070,7 @@ std::vector<CTError> LLVMCompiler::compile(
                 if (param.signature.has_value()) {
                     paramTy = llvm::PointerType::get(context, 0);
                     typeDescriptor = "fn";
-                    lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_types, param.signature->params);
+                    lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_type, param.signature->params);
                 } else {
                     typeDescriptor = resolveTypeName(param.type.value, false);
                     paramTy = llvmTypeFor(typeDescriptor);
@@ -10439,10 +10235,10 @@ std::vector<CTError> LLVMCompiler::compile(
             }
             bool savedDeducingReturn = deducingReturn;
             std::string savedRetConcept = returnConcept;
-            if (method.return_types.size() != 0 && userTypes.contains(baseTypeName(resolveTypeName(method.return_types[0].value))) &&
-                userTypes.at(baseTypeName(resolveTypeName(method.return_types[0].value))).kind == UserTypeKind::Concept) {
+            if (!method.is_constructor && userTypes.contains(baseTypeName(resolveTypeName(method.return_type.value))) &&
+                userTypes.at(baseTypeName(resolveTypeName(method.return_type.value))).kind == UserTypeKind::Concept) {
                 deducingReturn = true;
-                returnConcept = method.return_types[0].value;
+                returnConcept = method.return_type.value;
             } else {
                 deducingReturn = false;
                 returnConcept = "";
@@ -10529,7 +10325,7 @@ std::vector<CTError> LLVMCompiler::compile(
                 if (param.signature.has_value()) {
                     paramTy = llvm::PointerType::get(context, 0);
                     typeDescriptor = "fn";
-                    lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_types, param.signature->params);
+                    lambdaTypes[param.name.value] = llvmFuncTypeFor(param.signature->return_type, param.signature->params);
                 } else {
                     typeDescriptor = resolveTypeName(param.type.value, false);
                     paramTy = llvmTypeFor(typeDescriptor);

@@ -4,8 +4,9 @@ concept Addable {
     }
 }
 concept Wraps<T> {
-    all_of(Self s) {
-        T get(Self);
+    1_of {
+        T get();
+        T get(Self self);
     }
 }
 class Box<T> {

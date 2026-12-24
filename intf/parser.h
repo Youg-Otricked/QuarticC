@@ -203,7 +203,7 @@ class Parser {
     Prs ternary();
     Prs text_unops();
     Prs call(AnyNode node_to_call);
-    Prs func_def_multi(std::vector<Token> return_type, std::optional<Token> func_name, std::vector<GenericType> generics, bool keep = false,
+    Prs func_def_multi(Token return_type, std::optional<Token> func_name, std::vector<GenericType> generics, bool keep = false,
                        bool is_volatile = false, std::vector<Token> modifiers = {});
     Parameter parse_parameter(bool type_only);
     bool in_extern = false;

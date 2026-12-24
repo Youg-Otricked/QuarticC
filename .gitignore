@@ -23,6 +23,7 @@ libffi*/
 qc-linux
 qc-*
 CMakeCache.txt
+/coro_list.txt
 CMakeFiles/
 qc
 *.ll

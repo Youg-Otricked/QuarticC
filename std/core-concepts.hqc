@@ -11,9 +11,8 @@ namespace CoreConcepts {
     /// @name Eq
     /// @summary Concept that requires equality comparisons on types.
     concept Eq {
-        1_of {
-            bool operator==(Self other);
-            bool operator==(Self self, Self other);
+        all_of(Proving p) {
+            p == p;
         }
     }
     /// @name Allocated
