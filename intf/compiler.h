@@ -4459,6 +4459,21 @@ class LLVMCompiler {
             if (alreadyDefd(methodName, sig.params)) { return true; }
             return false;
         };
+        auto savedLocals = localsStack;
+        auto savedVarTypes = varTypesStack;
+        auto savedConsts = constsStack;
+        auto savedVol = volatileVarsStack;
+        auto restore = [&]() {
+            localsStack = savedLocals;
+            varTypesStack = savedVarTypes;
+            constsStack = savedConsts;
+            volatileVarsStack = savedVol;
+        };
+        class Temp {
+          public:
+            decltype(restore) fn;
+            ~Temp() { fn(); }
+        } RaiiWrapper{restore}; // listen ive never used this before and i want my defer back.
         std::function<bool(const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>&)> verifyBlock =
             [&](const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block) -> bool {
             auto b = block.first;
@@ -4543,11 +4558,11 @@ class LLVMCompiler {
             if (block.second.has_value()) return !failed;
             return true;
         };
-        typeAliases.erase("Self");
-        typeAliases.erase("Proving");
         for (std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block : conceptInfo.blocks) {
             if (!verifyBlock(block)) return false;
         }
+        typeAliases.erase("Self");
+        typeAliases.erase("Proving");
         namespaceStack = oldNamespaceStack;
         return true;
     }
@@ -4617,6 +4632,21 @@ class LLVMCompiler {
             if (alreadyDefd(methodName, sig.params)) { return true; }
             return false;
         };
+        auto savedLocals = localsStack;
+        auto savedVarTypes = varTypesStack;
+        auto savedConsts = constsStack;
+        auto savedVol = volatileVarsStack;
+        auto restore = [&]() {
+            localsStack = savedLocals;
+            varTypesStack = savedVarTypes;
+            constsStack = savedConsts;
+            volatileVarsStack = savedVol;
+        };
+        class Temp {
+          public:
+            decltype(restore) fn;
+            ~Temp() { fn(); }
+        } RaiiWrapper{restore}; // listen ive never used this before and i want my defer back.
         std::function<bool(const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>&)> verifyBlock =
             [&](const std::pair<ConceptInfo::Block, std::optional<ConceptInfo::DefaultBlock>>& block) -> bool {
             auto b = block.first;
@@ -4995,8 +5025,7 @@ class LLVMCompiler {
                                             deducingReturn = true;
                                             returnConcept = defaultMethod.return_type.value;
                                             baseFuncTy = llvmFuncTypeFor(
-                                                {Token(defaultMethod.return_type.type, "void", defaultMethod.return_type.pos)},
-                                                defaultMethod.params);
+                                                {Token(defaultMethod.return_type.type, "void", defaultMethod.return_type.pos)}, defaultMethod.params);
                                         } else {
                                             deducingReturn = false;
                                             returnConcept = "";
@@ -5144,9 +5173,8 @@ class LLVMCompiler {
                                                             getLineNoFromPos(defaultMethod.name_tok.pos), getDebugType(param.type.value), true);
                                                         diBuilder->insertDbgValueIntrinsic(
                                                             argVal, debugParam, diBuilder->createExpression(),
-                                                            llvm::DILocation::get(builder->getContext(),
-                                                                                  getLineNoFromPos(defaultMethod.name_tok.pos), 0,
-                                                                                  currentSubprogram),
+                                                            llvm::DILocation::get(builder->getContext(), getLineNoFromPos(defaultMethod.name_tok.pos),
+                                                                                  0, currentSubprogram),
                                                             builder->GetInsertBlock());
                                                     }
                                                     auto* alloca = createEntryAlloca(param.name.value, argVal->getType());

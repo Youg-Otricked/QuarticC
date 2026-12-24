@@ -25,6 +25,9 @@ class CallNode;
 class ContinueNode;
 class FuncDefNode;
 class ReturnNode;
+class CoReturnNode;
+class CoYieldNode;
+class CoAwaitNode;
 class CatchNode;
 class ArrayDeclNode;
 class ArrayLiteralNode;
@@ -54,7 +57,7 @@ using AnyNode = std::variant<std::monostate, NumberNode, StringNode, CharNode, B
                              QSwitchNode*, BreakNode*, UnreachableNode*, WhileNode*, ForNode*, ContinueNode*, CallNode*, FuncDefNode*, ReturnNode*,
                              CatchNode*, TryNode*, ArrayDeclNode*, ArrayLiteralNode*, ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*,
                              ForeachNode*, MapLiteralNode*, NamespaceNode*, TypeValueNode, DeferNode*, ModifierNode*, MatchNode*, TupleValueNode*,
-                             LabelNode, GotoNode, FitsNode, ProvesNode*>;
+                             LabelNode, GotoNode, FitsNode, ProvesNode*, CoReturnNode*, CoYieldNode*, CoAwaitNode*>;
 struct GenericType {
     std::string name;
     std::string nonTypeKind;
@@ -736,7 +739,6 @@ class ReturnNode {
 
     std::string print() { return "return " + printAny(value); }
 };
-/*
 class CoReturnNode {
   public:
     AnyNode value;
@@ -761,7 +763,6 @@ class CoAwaitNode {
     CoAwaitNode(AnyNode val, Position p) : value(val), pos(p) {}
     std::string print() { return "co_await " + printAny(value); }
 };
-*/
 class PropertyAccessNode {
   public:
     AnyNode* base;
@@ -798,7 +799,7 @@ using Prs = std::variant<std::monostate, ParseResult, NumberNode, StringNode, Ch
                          ForNode*, ContinueNode*, CallNode*, FuncDefNode*, CatchNode*, TryNode*, ReturnNode*, ArrayDeclNode*, ArrayLiteralNode*,
                          ArrayAccessNode*, MethodCallNode*, PropertyAccessNode*, ForeachNode*, QBoolNode, QIfNode*, QSwitchNode*, MapLiteralNode*,
                          NamespaceNode*, RefVarDeclNode*, NullptrNode, TypeValueNode, DeferNode*, ModifierNode*, TupleValueNode*, LabelNode, GotoNode,
-                         FitsNode, ProvesNode*>;
+                         FitsNode, ProvesNode*, CoReturnNode*, CoYieldNode*, CoAwaitNode*>;
 class ParseResult {
   public:
     AnyNode node;

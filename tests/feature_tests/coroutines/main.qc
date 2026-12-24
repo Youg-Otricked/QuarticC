@@ -4,6 +4,7 @@ concept CoroutineFrame<T> {
         void _step();
         void _drop();
         bool _ready();
+        bool _done();
         void _suspend(void *caller_frame, fn (void *output) -> void caller_step);
         T _resume();
     }

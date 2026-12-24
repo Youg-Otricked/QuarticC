@@ -3127,6 +3127,57 @@ Prs Parser::return_stmt() {
     this->advance();
     return res.success(new ReturnNode(value, start_pos));
 }
+Prs Parser::co_return_stmt() {
+    ParseResult res;
+    Position start_pos = this->current_tok.pos;
+    this->advance();
+    if (this->current_tok.type == TokenType::SEMICOLON) {
+        this->advance();
+        return res.success(new CoReturnNode(std::monostate{}, start_pos));
+    }
+    AnyNode value = res.reg(this->text_unops());
+    if (res.error) { return res.to_prs(); }
+    if (this->current_tok.type != TokenType::SEMICOLON) {
+        res.failure(new MissingSemicolonError(this->current_tok.pos));
+        return res.to_prs();
+    }
+    this->advance();
+    return res.success(new CoReturnNode(value, start_pos));
+}
+Prs Parser::co_yield_stmt() {
+    ParseResult res;
+    Position start_pos = this->current_tok.pos;
+    this->advance();
+    if (this->current_tok.type == TokenType::SEMICOLON) {
+        this->advance();
+        return res.success(new CoYieldNode(std::monostate{}, start_pos));
+    }
+    AnyNode value = res.reg(this->text_unops());
+    if (res.error) { return res.to_prs(); }
+    if (this->current_tok.type != TokenType::SEMICOLON) {
+        res.failure(new MissingSemicolonError(this->current_tok.pos));
+        return res.to_prs();
+    }
+    this->advance();
+    return res.success(new CoYieldNode(value, start_pos));
+}
+Prs Parser::co_await_stmt() {
+    ParseResult res;
+    Position start_pos = this->current_tok.pos;
+    this->advance();
+    if (this->current_tok.type == TokenType::SEMICOLON) {
+        this->advance();
+        return res.success(new CoAwaitNode(std::monostate{}, start_pos));
+    }
+    AnyNode value = res.reg(this->text_unops());
+    if (res.error) { return res.to_prs(); }
+    if (this->current_tok.type != TokenType::SEMICOLON) {
+        res.failure(new MissingSemicolonError(this->current_tok.pos));
+        return res.to_prs();
+    }
+    this->advance();
+    return res.success(new CoAwaitNode(value, start_pos));
+}
 Prs Parser::assignment_expr() {
     ParseResult res;
     AnyNode left = res.reg(this->ternary());
@@ -4738,6 +4789,9 @@ Prs Parser::statement() {
         return result;
     }
     if (tok.type == TokenType::KEYWORD && tok.value == "return") { return this->return_stmt(); }
+    if (tok.type == TokenType::KEYWORD && tok.value == "co_return") { return this->co_return_stmt(); }
+    if (tok.type == TokenType::KEYWORD && tok.value == "co_yield") { return this->co_yield_stmt(); }
+    if (tok.type == TokenType::KEYWORD && tok.value == "co_await") { return this->co_await_stmt(); }
     if (tok.type == TokenType::KEYWORD && tok.value == "break") {
         this->advance();
         AnyNode expr;
